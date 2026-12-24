@@ -169,6 +169,24 @@ void WSwan_writemem20_WW(uint32 A, uint8 V)
    WriteMemCore(A, V, true);
 }
 
+/* Lends the CPU the banks that read as plain memory. SRAM is only one of
+ * them if it fills the bank, and never on WonderWitch, whose flash shares
+ * the window. */
+static void UpdateReadMap(void)
+{
+   unsigned i;
+   uint32 bank_mask = (rom_size >> 16) - 1;
+
+   v30mz_read_map[0] = wsRAM;
+   v30mz_read_map[1] = (!IsWW && sram_size >= 65536)
+      ? &wsSRAM[(BankSelector[1] << 16) & (sram_size - 1)] : NULL;
+   v30mz_read_map[2] = &wsCartROM[(BankSelector[2] & bank_mask) << 16];
+   v30mz_read_map[3] = &wsCartROM[(BankSelector[3] & bank_mask) << 16];
+
+   for(i = 4; i < 16; i++)
+      v30mz_read_map[i] = &wsCartROM[((((BankSelector[0] & 0xF) << 4) | i) & bank_mask) << 16];
+}
+
 static INLINE uint8 ReadMemCore(uint32 A, bool ww)
 {
    uint8 bank_num;
@@ -421,10 +439,10 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
                     ButtonReadLatch |= (WSButtonStatus >> 4) & 0xF;
                  break;
 
-      case 0xC0: BankSelector[0] = V & 0xF; break;
-      case 0xC1: BankSelector[1] = V; break;
-      case 0xC2: BankSelector[2] = V; break;
-      case 0xC3: BankSelector[3] = V; break;
+      case 0xC0: BankSelector[0] = V & 0xF; UpdateReadMap(); break;
+      case 0xC1: BankSelector[1] = V; UpdateReadMap(); break;
+      case 0xC2: BankSelector[2] = V; UpdateReadMap(); break;
+      case 0xC3: BankSelector[3] = V; UpdateReadMap(); break;
    }
 
    if(ww && IOPort == 0xCE)
@@ -517,6 +535,7 @@ void WSwan_MemoryReset(void)
    wsRAM[0x75B3] = 0x31;
 
    memset(BankSelector, 0, sizeof(BankSelector));
+   UpdateReadMap();
 
    WW_FlashLock = 0;
    WW_FWSM = 0;
@@ -580,6 +599,8 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
        * a corrupt savestate would never reach zero and hang the
        * core. The port write handlers already enforce these masks;
        * apply the same invariants here. (Upstream 0.9.39.2.) */
+      UpdateReadMap();
+
       if(WW_FWSM > WW_FWSM_FPR0)
          WW_FWSM = WW_FWSM_READ;
 

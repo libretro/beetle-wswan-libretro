@@ -168,10 +168,8 @@ typedef enum
 }
 
 #define FETCH (PhysRead8((I.sregs[PS]<<4)+I.pc++))
-#define FETCHOP (PhysRead8((I.sregs[PS]<<4)+I.pc++))
+#define FETCHOP (PhysFetch8((I.sregs[PS]<<4)+I.pc++))
 #define FETCHuint16(var) { var=PhysRead16((((I.sregs[PS]<<4)+I.pc))); I.pc+=2; }
-#define PEEK(addr) ((uint8)Physread8(addr))
-#define PEEKOP(addr) ((uint8)PhysRead8(addr))
 
 #define GetModRM uint32 ModRM=PhysRead8((I.sregs[PS]<<4)+I.pc++)
 
@@ -343,13 +341,38 @@ static uint8 (*cpu_readport)(uint32) = NULL;
 static void (*cpu_writeport)(uint32, uint8) = NULL;
 static uint8 (*cpu_readmem20)(uint32) = NULL;
 
-#define PhysRead8(addr) cpu_readmem20(addr)
+const uint8 *v30mz_read_map[16];
 
-static INLINE uint16 PhysRead16(uint32 addr)
+/* Opcode fetches use this directly; everything else goes through
+ * PhysRead8() to keep DoOP() compact. */
+static INLINE uint8 PhysFetch8(uint32 addr)
 {
- uint16 ret = cpu_readmem20(addr);
- ret |= cpu_readmem20(addr + 1) << 8;
- return ret;
+   const uint8 *bank = v30mz_read_map[(addr >> 16) & 0xF];
+
+   if(bank)
+      return bank[addr & 0xFFFF];
+   return cpu_readmem20(addr);
+}
+
+static uint8 PhysRead8(uint32 addr)
+{
+   return PhysFetch8(addr);
+}
+
+static uint16 PhysRead16(uint32 addr)
+{
+   const uint8 *bank = v30mz_read_map[(addr >> 16) & 0xF];
+   uint16 ret;
+
+   if(bank && (addr & 0xFFFF) != 0xFFFF)
+   {
+      bank += addr & 0xFFFF;
+      return bank[0] | (bank[1] << 8);
+   }
+
+   ret  = PhysFetch8(addr);
+   ret |= PhysFetch8(addr + 1) << 8;
+   return ret;
 }
 
 /***************************************************************************/
@@ -425,26 +448,24 @@ static unsigned (*GetEA[192])(void)={
 	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207
 };
 
-static struct {
-	struct {
-		WREGS w[256];
-		BREGS b[256];
-	} reg;
-	struct {
-		WREGS w[256];
-		BREGS b[256];
-	} RM;
-} Mod_RM;
+/* Byte registers are encoded as AL, CL, DL, BL, AH, CH, DH, BH */
+#ifdef MSB_FIRST
+#define BYTE_REG(r)     ((((r) & 3) << 1) | (((r) >> 2) ^ 1))
+#else
+#define BYTE_REG(r)     ((((r) & 3) << 1) | ((r) >> 2))
+#endif
 
-#define RegWord(ModRM) I.regs.w[Mod_RM.reg.w[ModRM]]
-#define RegByte(ModRM) I.regs.b[Mod_RM.reg.b[ModRM]]
+#define RegWord(ModRM)  I.regs.w[((ModRM) >> 3) & 7]
+#define RegByte(ModRM)  I.regs.b[BYTE_REG(((ModRM) >> 3) & 7)]
+#define RMRegWord(ModRM) I.regs.w[(ModRM) & 7]
+#define RMRegByte(ModRM) I.regs.b[BYTE_REG((ModRM) & 7)]
 
 #define GetRMWord(ModRM) \
-	((ModRM) >= 0xc0 ? I.regs.w[Mod_RM.RM.w[ModRM]] : ( (*GetEA[ModRM])(), ReadWord( EA ) ))
+	((ModRM) >= 0xc0 ? RMRegWord(ModRM) : ( (*GetEA[ModRM])(), ReadWord( EA ) ))
 
 #define PutbackRMWord(ModRM,val) 			     \
 { 							     \
-	if (ModRM >= 0xc0) I.regs.w[Mod_RM.RM.w[ModRM]]=val; \
+	if (ModRM >= 0xc0) RMRegWord(ModRM)=val; \
     else WriteWord(EA,val);  \
 }
 
@@ -453,7 +474,7 @@ static struct {
 #define PutRMWord(ModRM,val)				\
 {							\
 	if (ModRM >= 0xc0)				\
-		I.regs.w[Mod_RM.RM.w[ModRM]]=val;	\
+		RMRegWord(ModRM)=val;	\
 	else        						\
    {                             \
 		(*GetEA[ModRM])();			\
@@ -465,7 +486,7 @@ static struct {
 {							\
 	uint16 val;					\
 	if (ModRM >= 0xc0)				\
-		FETCHuint16(I.regs.w[Mod_RM.RM.w[ModRM]]) \
+		FETCHuint16(RMRegWord(ModRM)) \
 	else {						\
 		(*GetEA[ModRM])();			\
 		FETCHuint16(val)				\
@@ -474,12 +495,12 @@ static struct {
 }
 	
 #define GetRMByte(ModRM) \
-	((ModRM) >= 0xc0 ? I.regs.b[Mod_RM.RM.b[ModRM]] : ReadByte( (*GetEA[ModRM])() ))
+	((ModRM) >= 0xc0 ? RMRegByte(ModRM) : ReadByte( (*GetEA[ModRM])() ))
 	
 #define PutRMByte(ModRM,val)				\
 {							\
 	if (ModRM >= 0xc0)				\
-		I.regs.b[Mod_RM.RM.b[ModRM]]=val;	\
+		RMRegByte(ModRM)=val;	\
 	else						\
 		WriteByte( (*GetEA[ModRM])() ,val); 	\
 }
@@ -487,7 +508,7 @@ static struct {
 #define PutImmRMByte(ModRM) 				\
 {							\
 	if (ModRM >= 0xc0)				\
-		I.regs.b[Mod_RM.RM.b[ModRM]]=FETCH; 	\
+		RMRegByte(ModRM)=FETCH; 	\
 	else {						\
 		(*GetEA[ModRM])();			\
 		WriteByte( EA , FETCH );		\
@@ -497,7 +518,7 @@ static struct {
 #define PutbackRMByte(ModRM,val)			\
 {							\
 	if (ModRM >= 0xc0)				\
-		I.regs.b[Mod_RM.RM.b[ModRM]]=val;	\
+		RMRegByte(ModRM)=val;	\
 	else						\
 		WriteByte(EA,val);			\
 }
@@ -557,12 +578,13 @@ void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), ui
 
    cpu_readport = readport;
    cpu_writeport = writeport;
+
+   memset(v30mz_read_map, 0, sizeof(v30mz_read_map));
 }
 
 void v30mz_reset(void)
 {
    unsigned i;
-   const BREGS reg_name[8] = { AL, CL, DL, BL, AH, CH, DH, BH };
 
    v30mz_ICount = 0;
    v30mz_timestamp = 0;
@@ -583,18 +605,6 @@ void v30mz_reset(void)
    }
 
    I.ZeroVal = I.ParityVal = 1;
-
-   for(i = 0; i < 256; i++)
-   {
-      Mod_RM.reg.b[i] = reg_name[(i & 0x38) >> 3];
-      Mod_RM.reg.w[i] = (WREGS) ( (i & 0x38) >> 3) ;
-   }
-
-   for(i = 0xc0; i < 0x100; i++)
-   {
-      Mod_RM.RM.w[i] = (WREGS)( i & 7 );
-      Mod_RM.RM.b[i] = (BREGS)reg_name[i & 7];
-   }
 
    prefix_base = 0;
    seg_prefix = 0;
@@ -1130,7 +1140,7 @@ static void DoOP(uint8 opcode)
          OP( 0x89, i_mov_wr16  ) { GetModRM; uint16 src = RegWord(ModRM); 	PutRMWord(ModRM,src);	CLK(1); } OP_EPILOGUE;
          OP( 0x8a, i_mov_r8b   ) { GetModRM; uint8 src = GetRMByte(ModRM);	RegByte(ModRM)=src;	CLK(1);	} OP_EPILOGUE;
          OP( 0x8b, i_mov_r16w  ) { GetModRM; uint16 src = GetRMWord(ModRM);	RegWord(ModRM)=src; 	CLK(1); } OP_EPILOGUE;
-         OP( 0x8c, i_mov_wsreg ) { GetModRM; PutRMWord(ModRM,I.sregs[(ModRM & 0x38) >> 3]);		CLK(1);	} OP_EPILOGUE;
+         OP( 0x8c, i_mov_wsreg ) { GetModRM; PutRMWord(ModRM,I.sregs[(ModRM & 0x18) >> 3]);		CLK(1);	} OP_EPILOGUE;
          OP( 0x8d, i_lea       ) { uint16 ModRM = FETCH; if(ModRM < 192) { (void)(*GetEA[ModRM])(); } RegWord(ModRM)=EO; 	CLK(1);	} OP_EPILOGUE;
          OP( 0x8e, i_mov_sregw ) { GetModRM; uint16 src = GetRMWord(ModRM); CLKM(3,2);
             switch (ModRM & 0x38) {
@@ -1538,7 +1548,8 @@ void v30mz_execute(int cycles)
    {
       int32 before = v30mz_ICount;
 
-      WSwan_InterruptCheck();
+      if(WSwan_InterruptPending)
+         WSwan_InterruptCheck();
 
       DoOP(FETCHOP);
 

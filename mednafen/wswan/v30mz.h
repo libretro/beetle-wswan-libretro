@@ -35,6 +35,10 @@ unsigned v30mz_get_reg(int regnum);
 
 extern uint32 v30mz_timestamp;
 
+/* Lends the CPU direct read access to 64KB banks. Reads from a bank left
+ * NULL go through readmem20. v30mz_init() clears the map. */
+extern const uint8 *v30mz_read_map[16];
+
 void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), uint8 (*readport)(uint32), void (*writeport)(uint32, uint8));
 void v30mz_set_reg(int, unsigned);
 void v30mz_reset(void);

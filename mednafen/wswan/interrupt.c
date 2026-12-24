@@ -11,7 +11,7 @@ static uint8 IVectorBase;
 static const uint8 LevelTriggeredMask = (1U << WSINT_SERIAL_RECV);
 static uint8 IAsserted;
 
-static bool IOn_Cache;
+bool WSwan_InterruptPending;
 static uint32 IOn_Which;
 static uint32 IVector_Cache;
 
@@ -21,7 +21,7 @@ static void RecalcInterrupt(void)
 
    IStatus |= (IAsserted & LevelTriggeredMask) & IEnable;
 
-   IOn_Cache     = false;
+   WSwan_InterruptPending = false;
    IOn_Which     = 0;
    IVector_Cache = 0;
 
@@ -29,7 +29,7 @@ static void RecalcInterrupt(void)
    {
       if(IStatus & IEnable & (1 << i))
       {
-         IOn_Cache     = true;
+         WSwan_InterruptPending = true;
          IOn_Which     = i;
          IVector_Cache = (IVectorBase + i) * 4;
          break;
@@ -92,7 +92,7 @@ uint8 WSwan_InterruptRead(uint32 A)
 
 void WSwan_InterruptCheck(void)
 {
-   if(IOn_Cache)
+   if(WSwan_InterruptPending)
       v30mz_int(IVector_Cache, false);
 }
 

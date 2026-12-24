@@ -30,6 +30,7 @@ static uint8 read_port(uint32 port)           { (void)port; return 0; }
 static void write_port(uint32 port, uint8 val) { (void)port; (void)val; }
 
 /* The CPU core's only dependencies on the rest of the emulator */
+bool WSwan_InterruptPending;
 void WSwan_InterruptCheck(void) { }
 
 int MDFNSS_StateAction(void *st, int load, int data_only, SFORMAT *sf,
