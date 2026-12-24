@@ -141,8 +141,12 @@ uint8_t WSwan_EEPROMRead(uint32_t A)
             return iEEPROM_Command|1;
          return iEEPROM_Command | 3;
       case 0xC4:
+         if(!eeprom_size)
+            break;
          return(wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)]);
       case 0xC5:
+         if(!eeprom_size)
+            break;
          return(wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)]);
       case 0xC6:
          return(EEPROM_Address >> 0);
@@ -180,10 +184,12 @@ void WSwan_EEPROMWrite(uint32_t A, uint8_t V)
          iEEPROM_Command = V;
          break;
       case 0xC4:
-         wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)] = V;
+         if(eeprom_size)
+            wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)] = V;
          break;
       case 0xC5:
-         wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)] = V;
+         if(eeprom_size)
+            wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)] = V;
          break;
       case 0xC6:
          EEPROM_Address &= 0xFF00; EEPROM_Address |= (V << 0);
@@ -203,13 +209,13 @@ void WSwan_EEPROMReset(void)
    iEEPROM_Address = EEPROM_Address = 0;
 }
 
-#define  mBCD16(value) ( (((((value)%100) / 10) <<4)|((value)%10)) | ((((((value / 100)%100) / 10) <<4)|((value / 100)%10))<<8) )
 #define INT16_TO_BCD(A)  ((((((A) % 100) / 10) * 16 + ((A) % 10))) | (((((((A) / 100) % 100) / 10) * 16 + (((A) / 100) % 10))) << 8))
 
 void WSwan_EEPROMInit(const char *Name, const uint16_t BYear, const uint8_t BMonth, const uint8_t BDay, const uint8_t Sex, const uint8_t Blood)
 {
    unsigned x;
    uint16_t bcd_BYear;
+   size_t name_len = strlen(Name);
 
    memset(wsEEPROM, 0, 2048);
    memcpy(iEEPROM, iEEPROM_Init, 0x400);
@@ -218,13 +224,12 @@ void WSwan_EEPROMInit(const char *Name, const uint16_t BYear, const uint8_t BMon
    {
       uint8_t zechar = 0;
 
-      if(x < strlen(Name))
+      if(x < name_len)
       {
-         char tc = toupper(Name[x]);
+         int tc = toupper((unsigned char)Name[x]);
          if(tc == ' ') zechar = 0;
          else if(tc >= '0' && tc <= '9') zechar = tc - '0' + 0x1;
          else if(tc >= 'A' && tc <= 'Z') zechar = tc - 'A' + 0xB;
-         else if(tc >= 'a' && tc <= 'z') zechar = tc - 'a' + 0xB + 26;
       }
       iEEPROM[0x360 + x] = zechar;
    }
