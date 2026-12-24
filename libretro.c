@@ -1674,16 +1674,13 @@ size_t retro_serialize_size(void)
 {
    StateMem st;
 
-   st.data           = NULL;
-   st.loc            = 0;
-   st.len            = 0;
-   st.malloced       = 0;
-   st.initial_malloc = 0;
+   st.data     = NULL;
+   st.loc      = 0;
+   st.len      = 0;
+   st.capacity = 0;
 
    if (!MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL))
       return 0;
-
-   free(st.data);
 
    return st.len;
 }
@@ -1691,36 +1688,30 @@ size_t retro_serialize_size(void)
 bool retro_serialize(void *data, size_t size)
 {
    StateMem st;
-   bool ret          = false;
-   uint8_t *_dat     = (uint8_t*)malloc(size);
 
-   if (!_dat)
+   st.data     = (uint8_t*)data;
+   st.loc      = 0;
+   st.len      = 0;
+   st.capacity = size;
+
+   if (!MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL))
       return false;
 
-   /* Mednafen can realloc the buffer so we need to ensure this is safe. */
-   st.data           = _dat;
-   st.loc            = 0;
-   st.len            = 0;
-   st.malloced       = size;
-   st.initial_malloc = 0;
+   /* Frontends may hand over more than was asked for */
+   if (size > st.len)
+      memset(st.data + st.len, 0, size - st.len);
 
-   ret = MDFNSS_SaveSM(&st, 0, 0, NULL, NULL, NULL);
-
-   memcpy(data, st.data, size);
-   free(st.data);
-
-   return ret;
+   return true;
 }
 
 bool retro_unserialize(const void *data, size_t size)
 {
    StateMem st;
 
-   st.data           = (uint8_t*)data;
-   st.loc            = 0;
-   st.len            = size;
-   st.malloced       = 0;
-   st.initial_malloc = 0;
+   st.data     = (uint8_t*)data;
+   st.loc      = 0;
+   st.len      = size;
+   st.capacity = 0;
 
    return MDFNSS_LoadSM(&st, 0, 0);
 }

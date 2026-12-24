@@ -11,8 +11,7 @@ typedef struct
    uint8_t *data;
    uint32_t loc;
    uint32_t len;
-   uint32_t malloced;
-   uint32_t initial_malloc; /* A setting! */
+   uint32_t capacity; /* Writable bytes at data, 0 to only measure */
 } StateMem;
 
 #ifdef __cplusplus
@@ -46,14 +45,12 @@ typedef struct
    const char *name;	/* Name */
 } SFORMAT;
 
-/* State-Section Descriptor */
-struct SSDescriptor
-{
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-   SFORMAT *sf;
-   const char *name;
-};
-
+/* An optional section may be missing from a loaded state; its variables
+ * are then left as they were. */
 int MDFNSS_StateAction(void *st, int load, int data_only, SFORMAT *sf, const char *name, bool optional);
 
 #ifdef __cplusplus
