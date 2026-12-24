@@ -98,13 +98,15 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
 
    if(!bank) /*RAM*/
    {
-      WSwan_SoundCheckRAMWrite(offset);
+      if((offset >> 6) == SampleRAMPos)
+         WSwan_SoundUpdate();
+
       wsRAM[offset] = V;
 
-      WSWan_TCacheInvalidByAddr(offset);
-
-      if(offset>=0xfe00) /*WSC palettes*/
-         WSwan_GfxWSCPaletteRAMWrite(offset, V);
+      if(offset >= 0x2000 && offset < 0xC000)
+         WSWan_TCacheInvalidByAddr(offset);
+      else if(offset >= 0xFE00)
+         WSwan_GfxWSCPaletteRAMWrite(offset);
    }
    else if(bank == 1) /* SRAM or WonderWitch flash window */
    {
@@ -613,7 +615,7 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
       SoundDMALengthSaved  &= 0x000FFFFF;
 
       for(A = 0xfe00; A <= 0xFFFF; A++)
-         WSwan_GfxWSCPaletteRAMWrite(A, wsRAM[A]);
+         WSwan_GfxWSCPaletteRAMWrite(A);
    }
    return(1);
 }

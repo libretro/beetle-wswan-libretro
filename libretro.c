@@ -643,7 +643,6 @@ static int Load(const uint8_t *data, size_t size)
    else
       v30mz_init(WSwan_readmem20, WSwan_writemem20, WSwan_readport, WSwan_writeport);
    WSwan_MemoryInit(MDFN_GetSettingB("wswan.language"), wsc, SRAMSize, wswan_is_ww); /* EEPROM and SRAM are loaded in this func. */
-   WSwan_GfxInit();
 
    WSwan_SoundInit();
 

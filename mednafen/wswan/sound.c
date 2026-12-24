@@ -41,11 +41,9 @@ static uint8 output_control;
 
 static int32 sweep_8192_divider;
 static uint8 sweep_counter;
-static uint8 SampleRAMPos;
+uint8 SampleRAMPos;
 
 static int32 sample_cache[4][2];
-
-static int32 last_v_val;
 
 static uint8 HyperVoice;
 static int32 last_hv_val[2];
@@ -343,13 +341,6 @@ int32 WSwan_SoundFlush(int16 *SoundBuf, int32 MaxFrames)
    return(FrameCount);
 }
 
-/* Call before wsRAM is updated */
-void WSwan_SoundCheckRAMWrite(uint32 A)
-{
-   if((A >> 6) == SampleRAMPos)
-      WSwan_SoundUpdate();
-}
-
 static void RedoVolume(void)
 {
    /* effective volume 1/4 */
@@ -518,7 +509,6 @@ void WSwan_SoundReset(void)
 
    memset(sample_cache, 0, sizeof(sample_cache));
    memset(last_val, 0, sizeof(last_val));
-   last_v_val = 0;
 
    HyperVoice = 0;
    last_hv_val[0] = last_hv_val[1] = 0;

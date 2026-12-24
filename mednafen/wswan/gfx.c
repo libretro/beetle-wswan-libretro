@@ -32,11 +32,11 @@
 
 static uint32 wsMonoPal[16][4];
 static uint32 wsColors[8];
-static uint32 wsCols[16][16];
+static uint16 wsCols[256];           /* Color mode palettes, 4 bits per component */
 
 static uint32 ColorMapG[16];
 static uint32 ColorMap[4096];
-static uint32 LayerEnabled;
+static uint32 ColorMapC[256];        /* wsCols in the output format */
 
 static uint8 wsLine;                 /*current scanline*/
 static uint8 NextLine;               /*first line of this frame not yet drawn*/
@@ -65,15 +65,127 @@ static uint16 VBTimerPeriod;
 static uint16 HBCounter, VBCounter;
 static uint8 VideoMode;
 
-void WSwan_GfxInit(void)
+/* Decoded tile rows of eight one-byte pixels, for both tile banks, as
+ * stored and flipped horizontally. */
+static uint64 TileCache[2][1024 * 8];
+static uint8 TileValid[1024];
+
+/* A byte's bits as eight one-byte pixels, leftmost first and last */
+static uint64 Spread[2][256];
+
+static int wsVMode;                  /* Video mode, bits 5-7 of port 0x60 */
+
+/* Modes 6 and 7 use 4bpp tiles at 0x4000, the others 2bpp tiles at 0x2000 */
+void WSWan_TCacheInvalidByAddr(uint32 ws_offset)
 {
-   LayerEnabled = 7; /* BG, FG, sprites */
+   if(wsVMode >= 6)
+   {
+      if(ws_offset >= 0x4000 && ws_offset < 0xC000)
+         TileValid[(ws_offset - 0x4000) >> 5] = false;
+   }
+   else if(ws_offset >= 0x2000 && ws_offset < 0x6000)
+      TileValid[(ws_offset - 0x2000) >> 4] = false;
 }
 
-void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset, uint8 data)
+static void wsSetVideo(int number, bool force)
 {
-   ws_offset=(ws_offset&0xfffe)-0xfe00;
-   wsCols[(ws_offset>>1)>>4][(ws_offset>>1)&15] = wsRAM[ws_offset+0xfe00] | ((wsRAM[ws_offset+0xfe01]&0x0f) << 8);
+   if((number != wsVMode) || force)
+   {
+      wsVMode = number;
+      memset(TileValid, 0, sizeof(TileValid));
+   }
+}
+
+void wsMakeTiles(void)
+{
+   unsigned i, x;
+
+   for(i = 0; i < 256; i++)
+   {
+      uint8 pixels[2][8];
+
+      for(x = 0; x < 8; x++)
+         pixels[0][x] = pixels[1][7 - x] = (i >> (7 - x)) & 1;
+
+      memcpy(&Spread[0][i], pixels[0], 8);
+      memcpy(&Spread[1][i], pixels[1], 8);
+   }
+}
+
+static void DecodeTile(uint32 tile)
+{
+   unsigned line, x;
+   uint64 *row  = &TileCache[0][tile << 3];
+   uint64 *flip = &TileCache[1][tile << 3];
+
+   if(wsVMode == 7) /* 4bpp packed */
+   {
+      const uint8 *src = &wsRAM[0x4000 + (tile << 5)];
+
+      for(line = 0; line < 8; line++, src += 4)
+      {
+         uint8 pixels[2][8];
+
+         for(x = 0; x < 4; x++)
+         {
+            pixels[0][x * 2]     = pixels[1][7 - x * 2] = src[x] >> 4;
+            pixels[0][x * 2 + 1] = pixels[1][6 - x * 2] = src[x] & 0xF;
+         }
+
+         memcpy(&row[line],  pixels[0], 8);
+         memcpy(&flip[line], pixels[1], 8);
+      }
+   }
+   else if(wsVMode == 6) /* 4bpp planar */
+   {
+      const uint8 *src = &wsRAM[0x4000 + (tile << 5)];
+
+      for(line = 0; line < 8; line++, src += 4)
+      {
+         row[line]  =  Spread[0][src[0]]       | (Spread[0][src[1]] << 1)
+                    | (Spread[0][src[2]] << 2) | (Spread[0][src[3]] << 3);
+         flip[line] =  Spread[1][src[0]]       | (Spread[1][src[1]] << 1)
+                    | (Spread[1][src[2]] << 2) | (Spread[1][src[3]] << 3);
+      }
+   }
+   else /* 2bpp planar */
+   {
+      const uint8 *src = &wsRAM[0x2000 + (tile << 4)];
+
+      for(line = 0; line < 8; line++, src += 2)
+      {
+         row[line]  = Spread[0][src[0]] | (Spread[0][src[1]] << 1);
+         flip[line] = Spread[1][src[0]] | (Spread[1][src[1]] << 1);
+      }
+   }
+
+   TileValid[tile] = true;
+}
+
+/* Returns the eight pixels of a tile row, valid until the tile, its line
+ * or the video mode changes */
+static INLINE const uint8 *wsGetTile(uint32 number, uint32 line, int flipv, int fliph, int bank)
+{
+   /* The second bank does not exist in mono mode */
+   if(bank && wsVMode)
+      number += 512;
+
+   if(!TileValid[number])
+      DecodeTile(number);
+
+   if(flipv)
+      line = 7 - line;
+
+   return (const uint8*)&TileCache[fliph != 0][(number << 3) + line];
+}
+
+void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset)
+{
+   uint32 entry     = (ws_offset & 0x1FE) >> 1;
+
+   ws_offset       &= 0xFFFE;
+   wsCols[entry]    = wsRAM[ws_offset] | ((wsRAM[ws_offset + 1] & 0x0F) << 8);
+   ColorMapC[entry] = ColorMap[wsCols[entry]];
 }
 
 void WSwan_GfxWrite(uint32 A, uint8 V)
@@ -178,6 +290,205 @@ uint8 WSwan_GfxRead(uint32 A)
    return 0;
 }
 
+/* A composited pixel holds its color index, plus the palette number in
+ * bits 4-7 in color modes, and whether it belongs to the foreground. */
+#define PIXEL_FG 0x100
+
+/* Pixels start 7 into the line so that tiles can overlap its edges */
+#define LINE_START 7
+#define LINE_SIZE  256
+
+/* Outputs the four colors of a mono palette */
+static INLINE void MonoColors(uint16 *colors, uint32 palette, uint16 flags)
+{
+   unsigned i;
+   for(i = 0; i < 4; i++)
+      colors[i] = wsColors[wsMonoPal[palette][i]] | flags;
+}
+
+/* Marks the pixels where a layer with a window is drawn */
+static void MakeWindow(uint8 *window, int x0, int x1, bool in_y, bool outside)
+{
+   int x;
+
+   if(!in_y)
+      x1 = -1;
+   else if(x1 > 223)
+      x1 = 223;
+
+   memset(window, outside, LINE_SIZE);
+   for(x = x0; x <= x1; x++)
+      window[LINE_START + x] = !outside;
+}
+
+static void DrawLayer(uint16 *out, uint32 map, uint32 xscroll, uint32 yscroll,
+      uint16 flags, const uint8 *window)
+{
+   unsigned t, x;
+   uint32 y        = (wsLine + yscroll) & 0xFF;
+   const uint8 *row_map = &wsRAM[(map << 11) + ((y >> 3) << 6)];
+   uint32 column   = xscroll >> 3;
+
+   out += LINE_START - (xscroll & 7);
+   if(window)
+      window += LINE_START - (xscroll & 7);
+
+   for(t = 0; t < 29; t++)
+   {
+      uint32 entry      = row_map[column << 1] | (row_map[(column << 1) + 1] << 8);
+      uint32 palette    = (entry >> 9) & 15;
+      const uint8 *tile = wsGetTile(entry & 0x1FF, y & 7, entry & 0x8000,
+            entry & 0x4000, entry & 0x2000);
+      /* Color 0 is only solid in the first half of the 2bpp palettes */
+      bool solid        = !(wsVMode & 2) && !(palette & 4);
+
+      if(wsVMode)
+      {
+         uint16 base = (palette << 4) | flags;
+
+         if(window)
+         {
+            for(x = 0; x < 8; x++)
+               if((tile[x] || solid) && window[x])
+                  out[x] = base | tile[x];
+         }
+         else if(solid)
+         {
+            for(x = 0; x < 8; x++)
+               out[x] = base | tile[x];
+         }
+         else
+         {
+            for(x = 0; x < 8; x++)
+               if(tile[x])
+                  out[x] = base | tile[x];
+         }
+      }
+      else
+      {
+         uint16 colors[4];
+         MonoColors(colors, palette, flags);
+
+         for(x = 0; x < 8; x++)
+            if((tile[x] || solid) && (!window || window[x]))
+               out[x] = colors[tile[x]];
+      }
+
+      out   += 8;
+      if(window)
+         window += 8;
+      column = (column + 1) & 31;
+   }
+}
+
+static void DrawSprites(uint16 *line)
+{
+   int h, x;
+   bool windowed = (DispControl & 0x08) != 0;
+   uint8 window[LINE_SIZE];
+
+   if(windowed)
+      MakeWindow(window, SPRx0, SPRx1,
+            wsLine >= SPRy0 && wsLine <= SPRy1, false);
+
+   for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
+   {
+      const uint8 *sprite = SpriteTable[FrameWhichActive][h];
+      uint32 attr         = sprite[1];
+      int ys              = sprite[2];
+      int xs              = sprite[3];
+      uint32 palette      = 8 + ((attr >> 1) & 7);
+      bool solid          = !(wsVMode & 2) && !(palette & 4);
+      bool over_fg        = (attr & 0x20) != 0;
+      bool outside        = (attr & 0x10) != 0;
+      const uint8 *tile;
+      uint16 *out;
+
+      if(ys > 150)
+         ys = (int8)ys;
+      ys = wsLine - ys;
+
+      if(xs >= 249)
+         xs -= 256;
+
+      if(ys < 0 || ys >= 8 || xs >= 224)
+         continue;
+
+      tile = wsGetTile(sprite[0] | ((attr & 1) << 8), ys, attr & 0x80, attr & 0x40, 0);
+      xs  += LINE_START;
+      out  = line + xs;
+
+      if(wsVMode)
+      {
+         uint16 base = palette << 4;
+
+         for(x = 0; x < 8; x++)
+            if((tile[x] || solid)
+                  && (over_fg || !(out[x] & PIXEL_FG))
+                  && (!windowed || window[xs + x] != outside))
+               out[x] = base | tile[x] | (out[x] & PIXEL_FG);
+      }
+      else
+      {
+         uint16 colors[4];
+         MonoColors(colors, palette, 0);
+
+         for(x = 0; x < 8; x++)
+            if((tile[x] || solid)
+                  && (over_fg || !(out[x] & PIXEL_FG))
+                  && (!windowed || window[xs + x] != outside))
+               out[x] = colors[tile[x]] | (out[x] & PIXEL_FG);
+      }
+   }
+}
+
+static void wsScanline(uint16 *target, int step, int depth)
+{
+   uint16 line[LINE_SIZE];
+   const uint16 *in     = line + LINE_START;
+   const uint32 *colors = wsVMode ? ColorMapC : ColorMapG;
+   uint32 mask          = wsVMode ? 0xFF : 0xF;
+   uint16 backdrop      = wsVMode ? BGColor : (wsColors[BGColor & 0x7] & 0xF);
+   unsigned x;
+
+   for(x = 0; x < LINE_SIZE; x++)
+      line[x] = backdrop;
+
+   if(DispControl & 0x01)
+      DrawLayer(line, FGBGLoc & 0xF, BGXScroll, BGYScroll, 0, NULL);
+
+   /* Bits 4 and 5 select no window (0), drawing inside it (2) or outside of
+    * it (3). Nothing is drawn with 1. */
+   if((DispControl & 0x02) && (DispControl & 0x30) != 0x10)
+   {
+      uint8 window[LINE_SIZE];
+      bool windowed = (DispControl & 0x20) != 0;
+
+      if(windowed)
+         MakeWindow(window, FGx0, FGx1,
+               wsLine >= FGy0 && wsLine <= FGy1, (DispControl & 0x10) != 0);
+
+      DrawLayer(line, FGBGLoc >> 4, FGXScroll, FGYScroll, PIXEL_FG,
+            windowed ? window : NULL);
+   }
+
+   if(DispControl & 0x04)
+      DrawSprites(line);
+
+   if(depth == 24)
+   {
+      uint32 *target32 = (uint32*)target;
+
+      for(x = 0; x < 224; x++, target32 += step)
+         *target32 = colors[in[x] & mask];
+   }
+   else
+   {
+      for(x = 0; x < 224; x++, target += step)
+         *target = colors[in[x] & mask];
+   }
+}
+
 /* Draws up to and including the current line. A write to LCDVtotal during
  * vblank can make the line counter wrap past the first lines of a frame;
  * those are drawn along with the line it lands on. */
@@ -272,11 +583,6 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    return(ret);
 }
 
-void WSwan_SetLayerEnableMask(uint64 mask)
-{
-   LayerEnabled = mask;
-}
-
 #define LERP_MONO_PALETTE_COLOR(start, end, offset) (uint32)(((float)(((15 - offset) * start) + (offset * end)) / 15.0f) + 0.5f)
 
 void WSwan_SetMonoPalette(int depth, uint32 mono_start, uint32 mono_end)
@@ -335,318 +641,11 @@ void WSwan_SetPixelFormat(int depth, uint32 mono_start, uint32 mono_end)
             }
          }
 
+   for(r = 0; r < 256; r++)
+      ColorMapC[r] = ColorMap[wsCols[r]];
+
    WSwan_SetMonoPalette(depth, mono_start, mono_end);
 }
-
-void wsScanline(uint16 *target, int step, int depth)
-{
-   uint32 *target32 = (uint32*)target;
-   uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
-   uint8		b_bg[256];
-   uint8		b_bg_pal[256];
-
-   if(!wsVMode)
-      /* Mono mode: BGColor selects one of the eight pool colors
-       * (ports 0x1C-0x1F). Upstream indexes wsColors[8] with the
-       * full low nibble, reading out of bounds when bit 3 is set;
-       * mask to the pool's actual 3-bit range. */
-      memset(b_bg, wsColors[BGColor & 0x7] & 0xF, 256);
-   else
-   {
-      memset(&b_bg[0], BGColor & 0xF, 256);
-      memset(&b_bg_pal[0], (BGColor>>4)  & 0xF, 256);
-   }
-   start_tile_n=(wsLine+BGYScroll)&0xff;/*First line*/
-   map_a=(((uint32)(FGBGLoc&0xF))<<11)+((start_tile_n&0xfff8)<<3);
-   startindex = BGXScroll >> 3; /*First tile in row*/
-   adrbuf = 7-(BGXScroll&7); /*Pixel in tile*/
-
-   if((DispControl & 0x01) && (LayerEnabled & 0x01)) /*BG layer*/
-   {
-      for(t=0;t<29;t++)
-      {
-         uint32 palette;
-         b1=wsRAM[map_a+(startindex<<1)];
-         b2=wsRAM[map_a+(startindex<<1)+1];
-         palette=(b2>>1)&15;
-         b2=(b2<<8)|b1;
-         wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
-
-         if(wsVMode)
-         {
-            if(wsVMode & 0x2)
-            {
-               int x;
-               for(x = 0; x < 8; x++)
-                  if(wsTileRow[x])
-                  {
-                     b_bg[adrbuf + x] = wsTileRow[x];
-                     b_bg_pal[adrbuf + x] = palette;
-                  }
-            }
-            else
-            {
-               int x;
-               for(x = 0; x < 8; x++)
-                  if(wsTileRow[x] || !(palette & 0x4))
-                  {
-                     b_bg[adrbuf + x] = wsTileRow[x];
-                     b_bg_pal[adrbuf + x] = palette;
-                  }
-            }
-         }
-         else
-         {
-            int x;
-            for(x = 0; x < 8; x++)
-               if(wsTileRow[x] || !(palette & 4))
-               {
-                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]];
-               }
-         }
-         adrbuf += 8;
-         startindex=(startindex + 1)&31;
-      } /* end for(t = 0 ... */
-   } /* End BG layer drawing */
-
-   if((DispControl & 0x02) && (LayerEnabled & 0x02))/*FG layer*/
-   {
-      uint8 windowtype = DispControl&0x30;
-      bool in_window[256 + 8*2];
-
-      if(windowtype)
-      {
-         memset(in_window, 0, sizeof(in_window));
-
-         if(windowtype == 0x20) /* Display FG only inside window */
-         {
-            if((wsLine >= FGy0) && (wsLine <= FGy1))
-               for(j = FGx0; j <= FGx1 && j < 224; j++)
-                  in_window[7 + j] = 1;
-         }
-         else if(windowtype == 0x30) /* Display FG only outside window */
-         {
-            for(j = 0; j < 224; j++)
-            {
-               if(!(j >= FGx0 && j <= FGx1) || !((wsLine >= FGy0) && (wsLine <= FGy1)))
-                  in_window[7 + j] = 1;
-            }
-         }
-      }
-      else
-         memset(in_window, 1, sizeof(in_window));
-
-      start_tile_n=(wsLine+FGYScroll)&0xff;
-      map_a=(((uint32)((FGBGLoc>>4)&0xF))<<11)+((start_tile_n>>3)<<6);
-      startindex = FGXScroll >> 3;
-      adrbuf = 7-(FGXScroll&7);
-
-      for(t=0; t<29; t++)
-      {
-         uint32 palette;
-         b1=wsRAM[map_a+(startindex<<1)];
-         b2=wsRAM[map_a+(startindex<<1)+1];
-         palette=(b2>>1)&15;
-         b2=(b2<<8)|b1;
-         wsGetTile(b2&0x1ff,start_tile_n&7,b2&0x8000,b2&0x4000,b2&0x2000);
-
-         if(wsVMode)
-         {
-            if(wsVMode & 0x2)
-            {
-               int x;
-               for(x = 0; x < 8; x++)
-               {
-                  if(wsTileRow[x] && in_window[adrbuf + x])
-                  {
-                     b_bg[adrbuf + x] = wsTileRow[x] | 0x10;
-                     b_bg_pal[adrbuf + x] = palette;
-                  }
-               }
-            }
-            else
-            {
-               int x;
-               for(x = 0; x < 8; x++)
-               {
-                  if((wsTileRow[x] || !(palette & 0x4)) && in_window[adrbuf + x])
-                  {
-                     b_bg[adrbuf + x] = wsTileRow[x] | 0x10;
-                     b_bg_pal[adrbuf + x] = palette;
-                  }
-               }
-            }
-         }
-         else
-         {
-            int x;
-            for(x = 0; x < 8; x++)
-               if((wsTileRow[x] || !(palette & 4)) && in_window[adrbuf + x])
-               {
-                  b_bg[adrbuf + x] = wsColors[wsMonoPal[palette][wsTileRow[x]]] | 0x10;
-               }
-         }
-         adrbuf += 8;
-         startindex=(startindex + 1)&31;
-      } /* end for(t = 0 ... */
-
-   } /* end FG drawing */
-
-   if((DispControl & 0x04) && SpriteCountCache[FrameWhichActive] && (LayerEnabled & 0x04))/* Sprites */
-   {
-      int xs,ts,as,ys,ysx,h;
-      bool in_window[256 + 8*2];
-
-      if(DispControl & 0x08)
-      {
-         memset(in_window, 0, sizeof(in_window));
-         if((wsLine >= SPRy0) && (wsLine <= SPRy1))
-            for(j = SPRx0; j <= SPRx1 && j < 256; j++)
-               in_window[7 + j] = 1;
-      }
-      else
-         memset(in_window, 1, sizeof(in_window));
-
-      for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
-      {
-         ts = SpriteTable[FrameWhichActive][h][0];
-         as = SpriteTable[FrameWhichActive][h][1];
-         ysx = SpriteTable[FrameWhichActive][h][2];
-         xs = SpriteTable[FrameWhichActive][h][3];
-
-         if(xs >= 249) xs -= 256;
-
-         if(ysx > 150) 
-            ys = (int8)ysx;
-         else 
-            ys = ysx;
-
-         ys = wsLine - ys;
-
-         if(ys >= 0 && ys < 8 && xs < 224)
-         {
-            uint32 palette = ((as >> 1) & 0x7);
-
-            ts |= (as&1) << 8;
-            wsGetTile(ts, ys, as & 0x80, as & 0x40, 0);
-
-            if(wsVMode)
-            {
-               if(wsVMode & 0x2)
-               {
-                  int x;
-                  for(x = 0; x < 8; x++)
-                     if(wsTileRow[x])
-                     {
-                        if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                        {
-                           bool drawthis = 0;
-
-                           if(!(DispControl & 0x08)) 
-                              drawthis = true;
-                           else if((as & 0x10) && !in_window[7 + xs + x])
-                              drawthis = true;
-                           else if(!(as & 0x10) && in_window[7 + xs + x])
-                              drawthis = true;
-
-                           if(drawthis)
-                           {
-                              b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
-                              b_bg_pal[xs + x + 7] = 8 + palette;
-                           }
-                        }
-                     }
-               }
-               else
-               {
-                  int x;
-                  for(x = 0; x < 8; x++)
-                     if(wsTileRow[x] || !(palette & 0x4))
-                     {
-                        if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                        {
-                           bool drawthis = 0;
-
-                           if(!(DispControl & 0x08))
-                              drawthis = true;
-                           else if((as & 0x10) && !in_window[7 + xs + x])
-                              drawthis = true;
-                           else if(!(as & 0x10) && in_window[7 + xs + x])
-                              drawthis = true;
-
-                           if(drawthis)
-                           {
-                              b_bg[xs + x + 7] = wsTileRow[x] | (b_bg[xs + x + 7] & 0x10);
-                              b_bg_pal[xs + x + 7] = 8 + palette;
-                           }
-                        }
-                     }
-
-               }
-
-            }
-            else
-            {
-               int x;
-               for(x = 0; x < 8; x++)
-                  if(wsTileRow[x] || !(palette & 4))
-                  {
-                     if((as & 0x20) || !(b_bg[xs + x + 7] & 0x10))
-                     {
-                        bool drawthis = false;
-
-                        if(!(DispControl & 0x08))
-                           drawthis = true;
-                        else if((as & 0x10) && !in_window[7 + xs + x])
-                           drawthis = true;
-                        else if(!(as & 0x10) && in_window[7 + xs + x])
-                           drawthis = true;
-
-                        if(drawthis)
-                           b_bg[xs + x + 7] = wsColors[wsMonoPal[8 + palette][wsTileRow[x]]] | (b_bg[xs + x + 7] & 0x10);
-                     }
-                  }
-
-            }
-         }
-      }
-
-   }	/* End sprite drawing */
-
-   if(wsVMode)
-   {
-      switch(depth)
-      {
-         case 15:
-         case 16: {
-            for(l=0;l<224;l++,target+=step)
-               *target = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
-         } break;
-
-         case 24: {
-            for(l=0;l<224;l++,target32+=step)
-               *target32 = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
-         } break;
-      }
-   }
-   else
-   {
-      switch(depth)
-      {
-         case 15:
-         case 16: {
-            for(l=0;l<224;l++,target+=step)
-               *target = ColorMapG[(b_bg[l+7])&15];
-         } break;
-
-         case 24: {
-            for(l=0;l<224;l++,target32+=step)
-               *target32 = ColorMapG[(b_bg[l+7])&15];
-         } break;
-      }
-   }
-}
-
 
 void WSwan_GfxReset(void)
 {
@@ -691,10 +690,11 @@ void WSwan_GfxReset(void)
    VBCounter = 0;
 
 
-   for(u0=0;u0<16;u0++)
-      for(u1=0;u1<16;u1++)
-         wsCols[u0][u1]=0;
-
+   for(u0=0;u0<256;u0++)
+   {
+      wsCols[u0]    = 0;
+      ColorMapC[u0] = ColorMap[0];
+   }
 }
 
 int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
