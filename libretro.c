@@ -88,23 +88,26 @@ static uint16_t *rotate_buf = NULL;
             *(out_ptr + y + (((width - 1) - x) * height)) = *(in_ptr + x + (y * width)); \
    }
 
-static int16_t *audio_samples_buf     = NULL;
-static int32_t audio_samples_buf_size = 0;
-
 #define RETRO_60HZ_FPS         ((4.0 * MEDNAFEN_CORE_TIMING_FPS) / 5.0)
 #define RETRO_60HZ_CYCLE_INDEX 4
 
-typedef struct
-{
-   int16_t *samples_buf;
-   int32_t samples_buf_size;
-   int32_t samples_buf_pos;
-   int32_t samples_per_frame;
-} retro_60hz_audio_t;
+/* int16_t entries of queued audio stored in a savestate */
+#define AUDIO_STATE_SAMPLES 8192
+/* Large enough for a full savestate backlog followed by the five
+ * emulated frames of a 60Hz cycle at the highest output rate, with every
+ * frame at the longest line count LCDVtotal allows */
+#define AUDIO_BUF_SAMPLES   24576
+
+/* The sound core writes each frame here and the frontend reads it from
+ * here. In 60Hz mode, samples stay queued across retro_run() calls until
+ * the pulldown cycle ends. */
+static int16_t audio_buf[AUDIO_BUF_SAMPLES];
+static int32_t audio_buf_read          = 0; /* First queued entry */
+static int32_t audio_buf_write         = 0; /* End of the queued entries */
+static int32_t audio_samples_per_frame = 0; /* Frames output per retro_run() at 60Hz */
 
 static bool retro_60hz_enabled             = false;
 static uint16_t retro_60hz_counter         = 0;
-static retro_60hz_audio_t retro_60hz_audio = {0};
 
 /* Forward declarations for lrav_reset() */
 static int64_t audio_low_pass_acc_left;
@@ -120,83 +123,25 @@ static void lrav_reset(void)
    audio_low_pass_acc_left          = 0;
    audio_low_pass_acc_right         = 0;
    retro_60hz_counter               = 0;
-   retro_60hz_audio.samples_buf_pos = 0;
-}
-
-static void retro_60hz_deinit(void)
-{
-   if (retro_60hz_audio.samples_buf)
-      free(retro_60hz_audio.samples_buf);
-
-   retro_60hz_audio.samples_buf       = NULL;
-   retro_60hz_audio.samples_buf_size  = 0;
-   retro_60hz_audio.samples_buf_pos   = 0;
-   retro_60hz_audio.samples_per_frame = 0;
-
-   retro_60hz_counter = 0;
+   audio_buf_read                   = 0;
+   audio_buf_write                  = 0;
 }
 
 static void retro_60hz_init(void)
 {
-   retro_60hz_deinit();
+   retro_60hz_counter = 0;
+   audio_buf_read     = 0;
+   audio_buf_write    = 0;
 
-   if (retro_60hz_enabled)
-   {
-      /* Get expected number of samples per 60Hz
-       * frame
-       * > Round down - any excess samples will be read
-       *   out at the end of each 4/5 frame cycle */
-      /* rate / (4/5 * 3072000/(159*256)), floored, in exact
-       * integer arithmetic (feeds the audio cadence, so it must
-       * be identical on every platform) */
-      retro_60hz_audio.samples_per_frame = (int32_t)
-            (((int64_t)RETRO_SAMPLE_RATE * 159 * 256 * 5) / (3072000LL * 4));
-
-      /* Initial buffer size should be *twice* that of
-       * the expected number of samples per 75Hz frame */
-      retro_60hz_audio.samples_buf_size  = ((int32_t)
-            (((int64_t)RETRO_SAMPLE_RATE * 159 * 256) / 3072000LL) + 1) << 2;
-      retro_60hz_audio.samples_buf       = (int16_t*)malloc(
-            retro_60hz_audio.samples_buf_size * sizeof(int16_t));
-
-      if (!retro_60hz_audio.samples_buf)
-      {
-         retro_60hz_deinit();
-         retro_60hz_enabled = false;
-      }
-   }
-}
-
-static void retro_60hz_cache_audio_samples(int16_t *samples, int32_t frames)
-{
-   int32_t buffer_capacity  = retro_60hz_audio.samples_buf_size -
-         retro_60hz_audio.samples_buf_pos;
-   int32_t samples_to_write = frames << 1;
-
-   /* Resize buffer if necessary */
-   if (buffer_capacity < samples_to_write)
-   {
-      int16_t *tmp_buffer = NULL;
-      int32_t tmp_buffer_size;
-
-      tmp_buffer_size = retro_60hz_audio.samples_buf_size +
-            (samples_to_write - buffer_capacity);
-      tmp_buffer_size = (tmp_buffer_size << 1) - (tmp_buffer_size >> 1);
-      tmp_buffer      = (int16_t *)malloc(tmp_buffer_size * sizeof(int16_t));
-
-      memcpy(tmp_buffer, retro_60hz_audio.samples_buf,
-            retro_60hz_audio.samples_buf_pos * sizeof(int16_t));
-
-      free(retro_60hz_audio.samples_buf);
-      retro_60hz_audio.samples_buf      = tmp_buffer;
-      retro_60hz_audio.samples_buf_size = tmp_buffer_size;
-   }
-
-   /* Copy samples */
-   memcpy(retro_60hz_audio.samples_buf +
-               retro_60hz_audio.samples_buf_pos,
-         samples, samples_to_write * sizeof(int16_t));
-   retro_60hz_audio.samples_buf_pos += samples_to_write;
+   /* Get expected number of samples per 60Hz
+    * frame
+    * > Round down - any excess samples will be read
+    *   out at the end of each 4/5 frame cycle */
+   /* rate / (4/5 * 3072000/(159*256)), floored, in exact
+    * integer arithmetic (feeds the audio cadence, so it must
+    * be identical on every platform) */
+   audio_samples_per_frame = (int32_t)
+         (((int64_t)RETRO_SAMPLE_RATE * 159 * 256 * 5) / (3072000LL * 4));
 }
 
 static bool audio_low_pass_enabled      = false;
@@ -445,12 +390,15 @@ static void Emulate(EmulateSpecStruct *espec,
 
    while (!wsExecuteLine(espec->surface, espec->skip));
 
-   espec->SoundBufSize = WSwan_SoundFlush(&audio_samples_buf,
-         &audio_samples_buf_size);
+   /* Anything that does not fit stays in the resampler */
+   espec->SoundBufSize = WSwan_SoundFlush(audio_buf + audio_buf_write,
+         (AUDIO_BUF_SAMPLES - audio_buf_write) >> 1);
 
    if (audio_low_pass_enabled)
-      audio_low_pass_apply(audio_samples_buf,
+      audio_low_pass_apply(audio_buf + audio_buf_write,
             espec->SoundBufSize);
+
+   audio_buf_write += espec->SoundBufSize << 1;
 
    v30mz_timestamp = 0;
 }
@@ -691,8 +639,10 @@ int StateAction(StateMem *sm, int load, int data_only)
     * Section is optional: states from older cores simply reset
     * this block. */
    {
-      static int16_t lrav_60hz_stage[8192];
-      static int32_t lrav_60hz_pos;
+      /* The queued audio is saved from and loaded into the output
+       * buffer itself. A load always starts it at the beginning. */
+      int16_t *lrav_60hz_cache = audio_buf + (load ? 0 : audio_buf_read);
+      int32_t lrav_60hz_pos    = 0;
 
       SFORMAT LRAVRegs[] =
       {
@@ -700,25 +650,21 @@ int StateAction(StateMem *sm, int load, int data_only)
          SFVARN(audio_low_pass_acc_right, "LPAccR"),
          SFVARN(retro_60hz_counter, "60HzCounter"),
          SFVARN(lrav_60hz_pos, "60HzCachePos"),
-         SFARRAY16N(lrav_60hz_stage, 8192, "60HzCache"),
+         SFARRAY16N(lrav_60hz_cache, AUDIO_STATE_SAMPLES, "60HzCache"),
          { 0, 0, 0, 0 }
       };
 
       if(!load)
       {
-         lrav_60hz_pos = retro_60hz_audio.samples_buf_pos;
-         if(lrav_60hz_pos > 8192)
-            lrav_60hz_pos = 8192;
-         if(lrav_60hz_pos < 0)
-            lrav_60hz_pos = 0;
-         if(lrav_60hz_pos > 0)
-            memcpy(lrav_60hz_stage, retro_60hz_audio.samples_buf,
-                  lrav_60hz_pos * sizeof(int16_t));
-         /* Zero the unused tail so the saved bytes depend only on the
-          * emulation state (left-over samples made identical states
-          * serialize differently, e.g. netplay CRC mismatches). */
-         memset(lrav_60hz_stage + lrav_60hz_pos, 0,
-               (8192 - lrav_60hz_pos) * sizeof(int16_t));
+         lrav_60hz_pos = audio_buf_write - audio_buf_read;
+         if(lrav_60hz_pos > AUDIO_STATE_SAMPLES)
+            lrav_60hz_pos = AUDIO_STATE_SAMPLES;
+         /* The section has a fixed size: clear what lies past the
+          * queue so the state depends only on the emulation state.
+          * audio_buf_read never exceeds three 60Hz frames, which
+          * keeps the window inside the buffer. */
+         memset(lrav_60hz_cache + lrav_60hz_pos, 0,
+               (AUDIO_STATE_SAMPLES - lrav_60hz_pos) * sizeof(int16_t));
       }
       else
       {
@@ -726,7 +672,6 @@ int StateAction(StateMem *sm, int load, int data_only)
          audio_low_pass_acc_left  = 0;
          audio_low_pass_acc_right = 0;
          retro_60hz_counter       = 0;
-         lrav_60hz_pos            = 0;
       }
 
       if(!MDFNSS_StateAction(sm, load, data_only, LRAVRegs, "LRAV", true))
@@ -734,28 +679,20 @@ int StateAction(StateMem *sm, int load, int data_only)
 
       if(load)
       {
-         if(lrav_60hz_pos < 0 || lrav_60hz_pos > 8192)
+         if(lrav_60hz_pos < 0 || lrav_60hz_pos > AUDIO_STATE_SAMPLES)
             lrav_60hz_pos = 0;
          lrav_60hz_pos &= ~1;
          retro_60hz_counter %= (RETRO_60HZ_CYCLE_INDEX + 1);
 
-         if(lrav_60hz_pos > 0 &&
-            retro_60hz_audio.samples_buf_size < lrav_60hz_pos)
+         /* Outside 60Hz mode there is no cycle to resume */
+         if(!retro_60hz_enabled)
          {
-            int16_t *new_buf = (int16_t*)realloc(retro_60hz_audio.samples_buf,
-                  lrav_60hz_pos * sizeof(int16_t));
-            if (new_buf)
-            {
-               retro_60hz_audio.samples_buf      = new_buf;
-               retro_60hz_audio.samples_buf_size = lrav_60hz_pos;
-            }
-            else
-               lrav_60hz_pos = 0;
+            retro_60hz_counter = 0;
+            lrav_60hz_pos      = 0;
          }
-         if(lrav_60hz_pos > 0)
-            memcpy(retro_60hz_audio.samples_buf, lrav_60hz_stage,
-                  lrav_60hz_pos * sizeof(int16_t));
-         retro_60hz_audio.samples_buf_pos = lrav_60hz_pos;
+
+         audio_buf_read  = 0;
+         audio_buf_write = lrav_60hz_pos;
       }
    }
 
@@ -1237,17 +1174,6 @@ bool retro_load_game(const struct retro_game_info *info)
 
    check_variables(false);
 
-   /* Allocate an audio buffer of sufficient size
-    * for the expected number of samples per frame
-    * (size will be increased automatically if
-    * configuration changes) */
-   audio_samples_buf_size = ((int32_t)(RETRO_SAMPLE_RATE /
-         MEDNAFEN_CORE_TIMING_FPS) + 1) << 1;
-   audio_samples_buf      = (int16_t*)malloc(audio_samples_buf_size * sizeof(int16_t));
-
-   if (!audio_samples_buf)
-      goto error;
-
    retro_60hz_init();
 
    WSwan_SetPixelFormat(RETRO_PIX_DEPTH,
@@ -1277,11 +1203,6 @@ error:
 #endif
    rotate_buf = NULL;
 
-   if (audio_samples_buf)
-      free(audio_samples_buf);
-   audio_samples_buf      = NULL;
-   audio_samples_buf_size = 0;
-
    return false;
 }
 
@@ -1308,13 +1229,6 @@ void retro_unload_game(void)
       free(rotate_buf);
 #endif
    rotate_buf = NULL;
-
-   if (audio_samples_buf)
-      free(audio_samples_buf);
-   audio_samples_buf      = NULL;
-   audio_samples_buf_size = 0;
-
-   retro_60hz_deinit();
 }
 
 static void update_input(void)
@@ -1391,9 +1305,9 @@ static void update_input(void)
 
 void retro_run(void)
 {
-   int total;
+   int32_t total;
+   int32_t frames_to_read;
    unsigned width, height;
-   int32 SoundBufSize;
    EmulateSpecStruct spec;
    bool updated   = false;
    int skip_frame = 0;
@@ -1455,14 +1369,10 @@ void retro_run(void)
       {
          Emulate(&spec, 1, update_sample_rate);
          update_sample_rate = 0;
-         retro_60hz_cache_audio_samples(audio_samples_buf,
-               spec.SoundBufSize);
       }
 
       /* Run 'regular' frame */
       Emulate(&spec, skip_frame, update_sample_rate);
-      retro_60hz_cache_audio_samples(audio_samples_buf,
-            spec.SoundBufSize);
 
       retro_60hz_counter++;
    }
@@ -1506,45 +1416,33 @@ void retro_run(void)
          video_cb(NULL, height, width, FB_HEIGHT * RETRO_PIX_BYTES);
    }
 
+   frames_to_read = (audio_buf_write - audio_buf_read) >> 1;
+
    if (retro_60hz_enabled)
    {
       /* If we are running in 60Hz mode, then
        * read out the expected number of samples
        * on each frame plus empty the buffer at
        * the end of each 4/5 frame cycle */
-      int32_t frames_available = retro_60hz_audio.samples_buf_pos >> 1;
-      int32_t frames_to_read   = retro_60hz_audio.samples_per_frame;
-      int32_t samples_to_read;
-
-      frames_to_read = (frames_to_read > frames_available) ?
-            frames_available : frames_to_read;
-
       if (retro_60hz_counter >= RETRO_60HZ_CYCLE_INDEX)
-      {
-         frames_to_read     = frames_available;
          retro_60hz_counter = 0;
-      }
-      samples_to_read  = frames_to_read << 1;
-
-      for (total = 0; total < frames_to_read; )
-         total += audio_batch_cb(
-               retro_60hz_audio.samples_buf + (total << 1),
-               frames_to_read - total);
-
-      /* Remove uploaded samples from the buffer */
-      if (frames_to_read < frames_available)
-         memmove(retro_60hz_audio.samples_buf,
-               retro_60hz_audio.samples_buf + samples_to_read,
-               (retro_60hz_audio.samples_buf_pos - samples_to_read) *
-                     sizeof(int16_t));
-
-      retro_60hz_audio.samples_buf_pos -= samples_to_read;
+      else if (frames_to_read > audio_samples_per_frame)
+         frames_to_read = audio_samples_per_frame;
    }
-   else
-      for (total = 0; total < spec.SoundBufSize; )
-         total += audio_batch_cb(
-               audio_samples_buf + (total << 1),
-               spec.SoundBufSize - total);
+
+   for (total = 0; total < frames_to_read; )
+      total += audio_batch_cb(
+            audio_buf + audio_buf_read + (total << 1),
+            frames_to_read - total);
+
+   audio_buf_read += frames_to_read << 1;
+
+   /* Queue drained: start over at the beginning */
+   if (audio_buf_read == audio_buf_write)
+   {
+      audio_buf_read  = 0;
+      audio_buf_write = 0;
+   }
 }
 
 void retro_get_system_info(struct retro_system_info *info)
@@ -1613,12 +1511,6 @@ void retro_deinit(void)
 #endif
    rotate_buf = NULL;
 
-   if (audio_samples_buf)
-      free(audio_samples_buf);
-   audio_samples_buf      = NULL;
-   audio_samples_buf_size = 0;
-
-   retro_60hz_deinit();
    retro_60hz_enabled = false;
 
    libretro_supports_bitmasks = false;

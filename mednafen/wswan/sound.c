@@ -326,37 +326,17 @@ uint8 WSwan_SoundRead(uint32 A)
    return 0;
 }
 
-int32 WSwan_SoundFlush(int16 **SoundBuf, int32 *SoundBufSize)
+int32 WSwan_SoundFlush(int16 *SoundBuf, int32 MaxFrames)
 {
-   int32 RequiredSize = 0;
-   int32 FrameCount = 0;
+   int32 FrameCount;
 
    WSwan_SoundUpdate();
 
    Blip_Buffer_end_frame(&sbuf[0], v30mz_timestamp);
    Blip_Buffer_end_frame(&sbuf[1], v30mz_timestamp);
 
-   RequiredSize = Blip_Buffer_samples_avail(&sbuf[0]) << 1;
-   RequiredSize = (RequiredSize + 1) & ~1;
-
-   if (SoundBuf && *SoundBuf)
-   {
-      /* Check if sound buffer needs to be resized */
-      if (*SoundBufSize < RequiredSize)
-      {
-         int16 *newBuf = (int16*)realloc(*SoundBuf,
-               RequiredSize * sizeof(int16));
-
-         if (newBuf)
-         {
-            *SoundBuf     = newBuf;
-            *SoundBufSize = RequiredSize;
-         }
-      }
-
-      FrameCount = Blip_Buffer_read_samples(&sbuf[0], *SoundBuf    , *SoundBufSize);
-      FrameCount = Blip_Buffer_read_samples(&sbuf[1], *SoundBuf + 1, *SoundBufSize);
-   }
+   FrameCount = Blip_Buffer_read_samples(&sbuf[0], SoundBuf    , MaxFrames);
+   FrameCount = Blip_Buffer_read_samples(&sbuf[1], SoundBuf + 1, MaxFrames);
 
    last_ts = 0;
 

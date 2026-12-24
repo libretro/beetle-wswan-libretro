@@ -13,7 +13,8 @@ void WSwan_SoundReset(void);
 
 bool WSwan_SetSoundRate(uint32 rate);
 
-int32 WSwan_SoundFlush(int16 **SoundBuf, int32 *SoundBufSize);
+/* Writes up to MaxFrames interleaved stereo frames to SoundBuf */
+int32 WSwan_SoundFlush(int16 *SoundBuf, int32 MaxFrames);
 
 void WSwan_SoundKill(void);
 
