@@ -38,7 +38,7 @@ uint8 WSwan_GfxRead(uint32 A);
 
 int WSwan_GfxStateAction(StateMem *sm, int load, int data_only);
 
-void wsScanline(uint16 *target, int depth);
+void wsScanline(uint16 *target, int step, int depth);
 
 extern uint32		dx_r,dx_g,dx_b,dx_sr,dx_sg,dx_sb;
 extern uint32		dx_bits,dx_pitch,cmov,dx_linewidth_blit,dx_buffer_line;

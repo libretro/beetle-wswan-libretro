@@ -40,15 +40,8 @@ enum
 
 typedef struct
 {
-	// Pitch(32-bit) must be equal to width and >= the "fb_width" specified in the MDFNGI struct for the emulated system.
-	// Height must be >= to the "fb_height" specified in the MDFNGI struct for the emulated system.
-	// The framebuffer pointed to by surface->pixels is written to by the system emulation code.
+	/* All 144 lines are written on every frame that is not skipped. */
 	MDFN_Surface *surface;
-
-	// Set by the system emulation code every frame, to denote the horizontal and vertical offsets of the image, and the size
-	// of the image.  If the emulated system sets the elements of LineWidths, then the horizontal offset(x) and width(w) of this structure
-	// are ignored while drawing the image.
-	MDFN_Rect DisplayRect;
 
 	// Skip rendering this frame if true.  Set by the driver code.
 	int skip;

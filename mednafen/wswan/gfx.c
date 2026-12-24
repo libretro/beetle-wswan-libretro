@@ -39,6 +39,7 @@ static uint32 ColorMap[4096];
 static uint32 LayerEnabled;
 
 static uint8 wsLine;                 /*current scanline*/
+static uint8 NextLine;               /*first line of this frame not yet drawn*/
 
 static uint8 SpriteTable[2][0x80][4];
 static uint32 SpriteCountCache[2];
@@ -177,27 +178,33 @@ uint8 WSwan_GfxRead(uint32 A)
    return 0;
 }
 
+/* Draws up to and including the current line. A write to LCDVtotal during
+ * vblank can make the line counter wrap past the first lines of a frame;
+ * those are drawn along with the line it lands on. */
+static void DrawLines(MDFN_Surface *surface)
+{
+   uint8 line = wsLine;
+
+   for(wsLine = NextLine; wsLine <= line; wsLine++)
+   {
+      int32 offset = wsLine * surface->pitch;
+
+      if(surface->depth == 24)
+         offset *= 2;
+
+      wsScanline(surface->pixels + offset, surface->step, surface->depth);
+   }
+
+   NextLine = wsLine;
+   wsLine   = line;
+}
+
 bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 {
    bool ret = false;
 
-   if(wsLine < 144)
-   {
-      if(!skip)
-      {
-         switch(surface->depth)
-         {
-            case 15:
-            case 16:
-               wsScanline(surface->pixels + wsLine * surface->pitch, surface->depth);
-               break;
-
-            case 24:
-               wsScanline(surface->pixels + wsLine * surface->pitch * 2, surface->depth);
-               break;
-         }
-      }
-   }
+   if(wsLine < 144 && !skip)
+      DrawLines(surface);
 
    Comm_Process();
    WSwan_CheckSoundDMA();
@@ -218,6 +225,7 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    else if(wsLine == 144)
    {
       FrameWhichActive = !FrameWhichActive;
+      NextLine = 0;
       ret = true;
       WSwan_Interrupt(WSINT_VBLANK);
 
@@ -330,8 +338,9 @@ void WSwan_SetPixelFormat(int depth, uint32 mono_start, uint32 mono_end)
    WSwan_SetMonoPalette(depth, mono_start, mono_end);
 }
 
-void wsScanline(uint16 *target, int depth)
+void wsScanline(uint16 *target, int step, int depth)
 {
+   uint32 *target32 = (uint32*)target;
    uint32		start_tile_n,map_a,startindex,adrbuf,b1,b2,j,t,l;
    uint8		b_bg[256];
    uint8		b_bg_pal[256];
@@ -610,13 +619,13 @@ void wsScanline(uint16 *target, int depth)
       {
          case 15:
          case 16: {
-            for(l=0;l<224;l++)
-               target[l] = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
+            for(l=0;l<224;l++,target+=step)
+               *target = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
          } break;
 
          case 24: {
-            for(l=0;l<224;l++)
-               ((uint32_t*)target)[l] = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
+            for(l=0;l<224;l++,target32+=step)
+               *target32 = ColorMap[wsCols[b_bg_pal[l+7]][b_bg[(l+7)]&0xf]];
          } break;
       }
    }
@@ -626,13 +635,13 @@ void wsScanline(uint16 *target, int depth)
       {
          case 15:
          case 16: {
-            for(l=0;l<224;l++)
-               target[l] = ColorMapG[(b_bg[l+7])&15];
+            for(l=0;l<224;l++,target+=step)
+               *target = ColorMapG[(b_bg[l+7])&15];
          } break;
 
          case 24: {
-            for(l=0;l<224;l++)
-               ((uint32_t*)target)[l] = ColorMapG[(b_bg[l+7])&15];
+            for(l=0;l<224;l++,target32+=step)
+               *target32 = ColorMapG[(b_bg[l+7])&15];
          } break;
       }
    }
@@ -644,6 +653,7 @@ void WSwan_GfxReset(void)
    unsigned u0, u1;
 
    wsLine=0;
+   NextLine=0;
    wsSetVideo(0,true);
 
    memset(SpriteTable, 0, sizeof(SpriteTable));

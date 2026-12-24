@@ -23,15 +23,19 @@ ifneq ($(SANITIZER),)
 FLAGS  += -fsanitize=$(SANITIZER) -fno-sanitize-recover=$(SANITIZER)
 endif
 
-TESTS := cpu_test$(EXE)
+TESTS := cpu_test$(EXE) core_test$(EXE)
 
 all: $(TESTS)
 
 cpu_test$(EXE): cpu_test.c $(CORE_DIR)/mednafen/wswan/v30mz.c
 	$(CC) $(CFLAGS) $(FLAGS) -o $@ $^
 
+core_test$(EXE): core_test.c $(SOURCES_C)
+	$(CC) $(CFLAGS) $(FLAGS) -o $@ $^
+
 check: $(TESTS)
 	./cpu_test$(EXE)
+	./core_test$(EXE)
 
 clean:
 	rm -f $(TESTS)

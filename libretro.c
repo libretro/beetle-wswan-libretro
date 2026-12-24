@@ -75,18 +75,8 @@ static bool hw_rotate_enabled         = false;
 
 static unsigned rotate_joymap = 0;
 
-static MDFN_Surface *surf   = NULL;
-static uint16_t *rotate_buf = NULL;
-
-#define ROTATE_PIXEL_BUF(typename_t, src, width, height, dst)                            \
-   {                                                                                     \
-      typename_t *in_ptr  = (typename_t*)src;                                            \
-      typename_t *out_ptr = (typename_t*)dst;                                            \
-      size_t x, y;                                                                       \
-      for (x = 0; x < width; x++)                                                        \
-         for (y = 0; y < height; y++)                                                    \
-            *(out_ptr + y + (((width - 1) - x) * height)) = *(in_ptr + x + (y * width)); \
-   }
+/* Frame storage for when the frontend does not lend a framebuffer */
+static uint16_t *frame_buf = NULL;
 
 #define RETRO_60HZ_FPS         ((4.0 * MEDNAFEN_CORE_TIMING_FPS) / 5.0)
 #define RETRO_60HZ_CYCLE_INDEX 4
@@ -372,12 +362,84 @@ static void Reset(void)
 
 static uint8 *chee = NULL;
 
+static void frame_buf_free(void)
+{
+   if (frame_buf)
+#if defined(_3DS)
+      linearFree(frame_buf);
+#else
+      free(frame_buf);
+#endif
+   frame_buf = NULL;
+}
+
+/* Points the surface at the memory the next frame is drawn to, which is
+ * the frontend's own framebuffer if it lends one. Without rotation support
+ * in the frontend, portrait frames are drawn rotated. Returns the memory
+ * and the pitch in bytes to hand to video_cb. */
+static void *frame_acquire(MDFN_Surface *surface, bool borrow, size_t *pitch)
+{
+   bool rotated    = rotate_tall && !hw_rotate_enabled;
+   unsigned width  = rotated ? FB_HEIGHT : FB_WIDTH;
+   unsigned height = rotated ? FB_WIDTH  : FB_HEIGHT;
+   void *data      = frame_buf;
+   int32_t row;
+
+   *pitch          = width * RETRO_PIX_BYTES;
+
+   if (borrow)
+   {
+      struct retro_framebuffer fb;
+      enum retro_pixel_format format = (RETRO_PIX_DEPTH == 24)
+            ? RETRO_PIXEL_FORMAT_XRGB8888
+            : (RETRO_PIX_DEPTH == 16)
+            ? RETRO_PIXEL_FORMAT_RGB565
+            : RETRO_PIXEL_FORMAT_0RGB1555;
+
+      fb.data         = NULL;
+      fb.width        = width;
+      fb.height       = height;
+      fb.pitch        = 0;
+      fb.format       = format;
+      fb.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+      fb.memory_flags = 0;
+
+      /* Rotated drawing jumps a row per pixel, which is only worth it
+       * in cached memory */
+      if (environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &fb) &&
+          fb.data && fb.format == format &&
+          (fb.pitch % RETRO_PIX_BYTES) == 0 &&
+          (!rotated || (fb.memory_flags & RETRO_MEMORY_TYPE_CACHED)))
+      {
+         data   = fb.data;
+         *pitch = fb.pitch;
+      }
+   }
+
+   row             = (int32_t)(*pitch / RETRO_PIX_BYTES);
+   surface->depth  = RETRO_PIX_DEPTH;
+
+   if (rotated)
+   {
+      /* 90 degrees counter-clockwise: columns run up the rows */
+      surface->pixels = (uint16_t*)((uint8_t*)data +
+            (FB_WIDTH - 1) * *pitch);
+      surface->pitch  = 1;
+      surface->step   = -row;
+   }
+   else
+   {
+      surface->pixels = (uint16_t*)data;
+      surface->pitch  = row;
+      surface->step   = 1;
+   }
+
+   return data;
+}
+
 static void Emulate(EmulateSpecStruct *espec,
       int skip_frame, int update_sample_rate)
 {
-   espec->surface          = surf;
-   espec->DisplayRect.w    = 224;
-   espec->DisplayRect.h    = 144;
    espec->skip             = skip_frame;
    espec->SoundBufSize     = 0;
 
@@ -1133,40 +1195,19 @@ bool retro_load_game(const struct retro_game_info *info)
       goto error;
 
    chee = (uint8 *)&input_buf;
-   surf = (MDFN_Surface*)calloc(1, sizeof(*surf));
-   
-   if (!surf)
-      goto error;
-   
-   surf->width  = FB_WIDTH;
-   surf->height = FB_HEIGHT;
-   surf->pitch  = FB_WIDTH;
-   surf->depth  = RETRO_PIX_DEPTH;
 
 #if defined(_3DS)
-   surf->pixels = (uint16_t*)linearMemAlign(FB_WIDTH * FB_HEIGHT * sizeof(uint32_t), 128);
+   frame_buf = (uint16_t*)linearMemAlign(FB_WIDTH * FB_HEIGHT * sizeof(uint32_t), 128);
 #else
-   surf->pixels = (uint16_t*)calloc(1, FB_WIDTH * FB_HEIGHT * sizeof(uint32_t));
+   frame_buf = (uint16_t*)calloc(1, FB_WIDTH * FB_HEIGHT * sizeof(uint32_t));
 #endif
 
-   if (!surf->pixels)
+   if (!frame_buf)
       goto error;
 
    /* Check whether 'hardware' rotation (via frontend
     * gfx driver) is supported */
    hw_rotate_enabled = environ_cb(RETRO_ENVIRONMENT_SET_ROTATION, (void*)&rot_angle);
-
-   if (!hw_rotate_enabled && !rotate_buf)
-   {
-#if defined(_3DS)
-      rotate_buf = (uint16_t*)linearMemAlign(FB_WIDTH * FB_HEIGHT * sizeof(uint32_t), 128);
-#else
-      rotate_buf = (uint16_t*)calloc(1, FB_WIDTH * FB_HEIGHT * sizeof(uint32_t));
-#endif
-
-      if (!rotate_buf)
-         goto error;
-   }
 
    rotate_tall = false;
    select_pressed_last_frame = false;
@@ -1183,26 +1224,7 @@ bool retro_load_game(const struct retro_game_info *info)
    return true;
 
 error:
-   if (surf)
-   {
-      if (surf->pixels)
-#if defined(_3DS)
-         linearFree(surf->pixels);
-#else
-         free(surf->pixels);
-#endif
-      free(surf);
-   }
-   surf = NULL;
-
-   if (rotate_buf)
-#if defined(_3DS)
-      linearFree(rotate_buf);
-#else
-      free(rotate_buf);
-#endif
-   rotate_buf = NULL;
-
+   frame_buf_free();
    return false;
 }
 
@@ -1210,25 +1232,7 @@ void retro_unload_game(void)
 {
    MDFNI_CloseGame();
 
-   if (surf)
-   {
-      if (surf->pixels)
-#if defined(_3DS)
-         linearFree(surf->pixels);
-#else
-         free(surf->pixels);
-#endif
-      free(surf);
-   }
-   surf = NULL;
-
-   if (rotate_buf)
-#if defined(_3DS)
-      linearFree(rotate_buf);
-#else
-      free(rotate_buf);
-#endif
-   rotate_buf = NULL;
+   frame_buf_free();
 }
 
 static void update_input(void)
@@ -1307,7 +1311,9 @@ void retro_run(void)
 {
    int32_t total;
    int32_t frames_to_read;
-   unsigned width, height;
+   size_t pitch;
+   void *frame;
+   MDFN_Surface surface;
    EmulateSpecStruct spec;
    bool updated   = false;
    int skip_frame = 0;
@@ -1357,6 +1363,12 @@ void retro_run(void)
       update_audio_latency = false;
    }
 
+   /* A borrowed framebuffer does not survive the video driver being
+    * reinitialised by SET_SYSTEM_AV_INFO below */
+   frame        = frame_acquire(&surface,
+         !skip_frame && !update_audio && !update_video, &pitch);
+   spec.surface = &surface;
+
    if (retro_60hz_enabled)
    {
       /* If we are running in 60Hz mode, then:
@@ -1388,33 +1400,10 @@ void retro_run(void)
       update_video = false;
    }
 
-   width  = spec.DisplayRect.w;
-   height = spec.DisplayRect.h;
-
-   if (hw_rotate_enabled || !rotate_tall)
-   {
-      if (!skip_frame)
-         video_cb(surf->pixels, width, height, FB_WIDTH * RETRO_PIX_BYTES);
-      else
-         video_cb(NULL, width, height, FB_WIDTH * RETRO_PIX_BYTES);
-   }
+   if (rotate_tall && !hw_rotate_enabled)
+      video_cb(skip_frame ? NULL : frame, FB_HEIGHT, FB_WIDTH, pitch);
    else
-   {
-      if (!skip_frame)
-      {
-         /* Perform software-based display rotation */
-         if (RETRO_PIX_BYTES == 4)
-            ROTATE_PIXEL_BUF(
-                  uint32_t, surf->pixels, width, height, rotate_buf)
-         else
-            ROTATE_PIXEL_BUF(
-                  uint16_t, surf->pixels, width, height, rotate_buf)
-
-         video_cb(rotate_buf, height, width, FB_HEIGHT * RETRO_PIX_BYTES);
-      }
-      else
-         video_cb(NULL, height, width, FB_HEIGHT * RETRO_PIX_BYTES);
-   }
+      video_cb(skip_frame ? NULL : frame, FB_WIDTH, FB_HEIGHT, pitch);
 
    frames_to_read = (audio_buf_write - audio_buf_read) >> 1;
 
@@ -1491,25 +1480,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 
 void retro_deinit(void)
 {
-   if (surf)
-   {
-      if (surf->pixels)
-#if defined(_3DS)
-         linearFree(surf->pixels);
-#else
-         free(surf->pixels);
-#endif
-      free(surf);
-   }
-   surf = NULL;
-
-   if (rotate_buf)
-#if defined(_3DS)
-      linearFree(rotate_buf);
-#else
-      free(rotate_buf);
-#endif
-   rotate_buf = NULL;
+   frame_buf_free();
 
    retro_60hz_enabled = false;
 

@@ -5,4 +5,5 @@
 /old
 *.a
 /test/cpu_test
+/test/core_test
 /test/*.exe

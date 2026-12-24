@@ -1,0 +1,374 @@
+/* Whole core through the libretro API: savestates, audio and video output. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libretro.h>
+
+#define ROM_SIZE   65536
+#define GUARD      64
+#define LENT_PITCH 1024
+#define LENT_ROWS  224
+
+typedef struct
+{
+   unsigned long video_hash;
+   unsigned long audio_hash;
+   long video_frames;
+   long audio_frames;
+   long lent_frames;
+} output_t;
+
+static unsigned char rom[ROM_SIZE];
+static unsigned char lent[LENT_ROWS * LENT_PITCH];
+static unsigned short screen[224 * 224];
+static unsigned screen_w, screen_h;
+static output_t out;
+static const char *opt_60hz   = "enabled";
+static const char *opt_rotate = "landscape";
+static int lend;
+static int lent_fill;
+static int failures;
+
+static void check(int ok, const char *what)
+{
+   printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
+   if (!ok)
+      failures++;
+}
+
+static bool environ_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *var = (struct retro_variable*)data;
+         var->value = NULL;
+         if (!strcmp(var->key, "wswan_60hz_mode"))
+            var->value = opt_60hz;
+         else if (!strcmp(var->key, "wswan_rotate_display"))
+            var->value = opt_rotate;
+         else if (!strcmp(var->key, "wswan_gfx_colors"))
+            var->value = "16bit";
+         return var->value != NULL;
+      }
+      case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER:
+      {
+         struct retro_framebuffer *fb = (struct retro_framebuffer*)data;
+         if (!lend)
+            return false;
+         memset(lent, lent_fill, sizeof(lent));
+         fb->data         = lent;
+         fb->pitch        = LENT_PITCH;
+         fb->format       = RETRO_PIXEL_FORMAT_RGB565;
+         fb->memory_flags = RETRO_MEMORY_TYPE_CACHED;
+         return true;
+      }
+      default:
+         break;
+   }
+   return false;
+}
+
+static void video_cb(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+   unsigned x, y;
+
+   out.video_frames++;
+   if (data == lent)
+      out.lent_frames++;
+   if (!data)
+      return;
+
+   screen_w = width;
+   screen_h = height;
+   for (y = 0; y < height; y++)
+   {
+      memcpy(screen + y * width, (const char*)data + y * pitch, width * 2);
+      for (x = 0; x < width; x++)
+         out.video_hash = (out.video_hash * 31 + screen[y * width + x]) & 0xFFFFFFFFul;
+   }
+}
+
+static size_t audio_batch_cb(const int16_t *data, size_t frames)
+{
+   size_t i;
+   for (i = 0; i < frames * 2; i++)
+      out.audio_hash = (out.audio_hash * 31 + (unsigned short)data[i]) & 0xFFFFFFFFul;
+   out.audio_frames += (long)frames;
+   return frames;
+}
+
+static void audio_cb(int16_t left, int16_t right) { (void)left; (void)right; }
+static void input_poll_cb(void) { }
+static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+   (void)port; (void)device; (void)index; (void)id;
+   return 0;
+}
+
+static unsigned emit(unsigned pos, const char *bytes, unsigned len)
+{
+   memcpy(rom + pos, bytes, len);
+   return pos + len;
+}
+
+static unsigned emit_out(unsigned pos, int port, int val)
+{
+   rom[pos++] = 0xB0;               /* mov al, val */
+   rom[pos++] = (unsigned char)val;
+   rom[pos++] = 0xE6;               /* out port, al */
+   rom[pos++] = (unsigned char)port;
+   return pos;
+}
+
+/* Pseudo-random tiles, maps, sprites and waveforms, with scrolling and
+ * pitch sweeps. With short_vblank the line count also changes all the time. */
+static void make_rom(int short_vblank)
+{
+   unsigned i, loop, pos = 0;
+   unsigned long seed    = 1;
+
+   for (i = 0; i < ROM_SIZE; i++)
+   {
+      seed   = (seed * 1103515245ul + 12345ul) & 0x7FFFFFFFul;
+      rom[i] = (unsigned char)(seed >> 16);
+   }
+
+   /* cld; cli; es = ss = 0; sp = 2000; ds = F000; copy 3000 bytes to 2000 */
+   pos = emit(pos, "\xFC\xFA\x31\xC0\x8E\xC0\x8E\xD0\xBC\x00\x20\xB8\x00\xF0\x8E\xD8", 16);
+   pos = emit(pos, "\xBE\x00\x40\xBF\x00\x20\xB9\x00\x18\xF3\xA5\x31\xC0\x8E\xD8", 15);
+   pos = emit_out(pos, 0x04, 0x10);
+   pos = emit_out(pos, 0x05, 0);
+   pos = emit_out(pos, 0x06, 0x60);
+   pos = emit_out(pos, 0x07, 0x54);
+   for (i = 0x1C; i < 0x40; i++)
+      pos = emit_out(pos, i, i * 73);
+   pos = emit_out(pos, 0x8F, 0x80);
+   for (i = 0; i < 4; i++)
+   {
+      pos = emit_out(pos, 0x88 + i, 0xA7);
+      pos = emit_out(pos, 0x81 + i * 2, 3 + i);
+   }
+   pos = emit_out(pos, 0x91, 9);
+   pos = emit_out(pos, 0x90, 0x0F);
+   pos = emit_out(pos, 0x00, 0x07);
+   loop = pos;
+   /* bx++; ax = bx; out 80, 84, 10; [2400] = bx */
+   pos = emit(pos, "\x43\x89\xD8\xE6\x80\xE6\x84\xE6\x10\x89\x1E\x00\x24", 13);
+   if (short_vblank) /* al = (al & 3F) + 90; out 16 */
+      pos = emit(pos, "\x24\x3F\x04\x90\xE6\x16", 6);
+   pos = emit(pos, "\xB9\x40\x01\xE2\xFE\xEB", 6);
+   rom[pos] = (unsigned char)(loop - (pos + 1));
+
+   memset(rom + ROM_SIZE - 16, 0, 16);
+   emit(ROM_SIZE - 16, "\xEA\x00\x00\x00\xF0", 5);
+}
+
+static void start(void)
+{
+   struct retro_game_info game;
+
+   memset(&game, 0, sizeof(game));
+   game.path = "test.ws";
+   game.data = rom;
+   game.size = sizeof(rom);
+
+   retro_set_environment(environ_cb);
+   retro_set_video_refresh(video_cb);
+   retro_set_audio_sample(audio_cb);
+   retro_set_audio_sample_batch(audio_batch_cb);
+   retro_set_input_poll(input_poll_cb);
+   retro_set_input_state(input_state_cb);
+   retro_init();
+   if (!retro_load_game(&game))
+   {
+      printf("FAIL: game does not load\n");
+      exit(1);
+   }
+   memset(&out, 0, sizeof(out));
+}
+
+static void stop(void)
+{
+   retro_unload_game();
+   retro_deinit();
+}
+
+static void run(int frames)
+{
+   while (frames-- > 0)
+      retro_run();
+}
+
+static int is_filled(const unsigned char *p, size_t len, int val)
+{
+   while (len--)
+      if (*p++ != val)
+         return 0;
+   return 1;
+}
+
+static void test_states(void)
+{
+   size_t size, i;
+   unsigned char *first, *a, *b;
+   output_t direct;
+   int frame, same = 1;
+
+   start();
+   size  = retro_serialize_size();
+   first = (unsigned char*)malloc(size + GUARD);
+   a     = (unsigned char*)malloc(size + GUARD);
+   b     = (unsigned char*)malloc(size + GUARD);
+
+   retro_serialize(first, size);
+
+   for (frame = 1; frame <= 12; frame++)
+   {
+      int j;
+      retro_unserialize(first, size);
+      run(frame);
+      retro_serialize(a, size);
+      retro_unserialize(first, size);
+      for (j = 0; j < frame; j++)
+      {
+         run(1);
+         retro_serialize(b, size);
+      }
+      same &= !memcmp(a, b, size);
+   }
+   check(same, "states do not depend on earlier saves");
+
+   retro_unserialize(first, size);
+   run(6);
+   retro_serialize(b, size);
+   memset(&out, 0, sizeof(out));
+   run(30);
+   direct = out;
+   retro_serialize(a, size);
+   retro_unserialize(b, size);
+   memset(&out, 0, sizeof(out));
+   run(30);
+   retro_serialize(b, size);
+   check(!memcmp(a, b, size), "rollback reproduces the state");
+   check(!memcmp(&direct, &out, sizeof(out)), "rollback reproduces video and audio");
+
+   memset(b, 0xAA, size + GUARD);
+   check(retro_serialize(b, size + GUARD) && !memcmp(a, b, size) &&
+         is_filled(b + size, GUARD, 0), "excess buffer space is cleared");
+
+   memset(b, 0xAA, size + GUARD);
+   check(!retro_serialize(b, size - 100) &&
+         is_filled(b + size - 100, 100 + GUARD, 0xAA),
+         "a short buffer fails without being overrun");
+
+   /* LRAV is the last section */
+   for (i = size - 36; i > 0 && memcmp(a + i, "LRAV\0\0\0\0", 8); i--);
+   retro_unserialize(first, size);
+   check(i > 0 && retro_unserialize(a, i), "state without the LRAV section loads");
+   retro_serialize(b, size);
+   check(!memcmp(a, b, i), "state without the LRAV section is applied");
+
+   check(!retro_unserialize(a, 20), "truncated header is rejected");
+
+   /* File header, section name, then the size of the first section */
+   memcpy(b, a, size);
+   memset(b + 32 + 32, 0xFF, 4);
+   check(!retro_unserialize(b, size), "oversized section is rejected");
+
+   free(first);
+   free(a);
+   free(b);
+   stop();
+}
+
+static void test_audio(void)
+{
+   output_t hz60;
+
+   start();
+   run(400);
+   hz60 = out;
+   stop();
+
+   opt_60hz = "disabled";
+   start();
+   run(500);
+   stop();
+   opt_60hz = "enabled";
+
+   check(hz60.video_frames == 400 && out.video_frames == 500,
+         "one video frame per retro_run");
+   /* 400 frames at 60Hz cover the same emulated time as 500 at 75Hz */
+   check(hz60.audio_frames == out.audio_frames && hz60.audio_hash == out.audio_hash,
+         "60Hz mode outputs the same audio stream");
+}
+
+static void test_video(void)
+{
+   static unsigned short landscape[224 * 144];
+   output_t own;
+   unsigned x, y;
+   int same = 1;
+
+   start();
+   run(60);
+   own = out;
+   memcpy(landscape, screen, sizeof(landscape));
+   stop();
+
+   lend = 1;
+   start();
+   run(60);
+   check(out.lent_frames == 60, "lent framebuffer is used");
+   check(own.video_hash == out.video_hash, "lent framebuffer gets the same picture");
+   stop();
+   lend = 0;
+
+   opt_rotate = "portrait";
+   start();
+   run(60);
+   own = out;
+   for (y = 0; y < 144; y++)
+      for (x = 0; x < 224; x++)
+         same &= screen[y + (223 - x) * 144] == landscape[y * 224 + x];
+   check(screen_w == 144 && screen_h == 224 && same, "portrait picture is rotated");
+   stop();
+
+   lend = 1;
+   start();
+   run(60);
+   check(out.lent_frames == 60 && own.video_hash == out.video_hash,
+         "lent portrait framebuffer gets the same picture");
+   stop();
+   lend       = 0;
+   opt_rotate = "landscape";
+
+   /* The line counter now skips the first lines of some frames */
+   make_rom(1);
+   lend      = 1;
+   lent_fill = 0x00;
+   start();
+   run(200);
+   own = out;
+   stop();
+   lent_fill = 0xFF;
+   start();
+   run(200);
+   check(own.video_hash == out.video_hash, "every pixel is written on every frame");
+   stop();
+   lend = 0;
+}
+
+int main(void)
+{
+   make_rom(0);
+   test_states();
+   test_audio();
+   test_video();
+   printf("%d failure(s)\n", failures);
+   return failures != 0;
+}
