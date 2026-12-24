@@ -770,6 +770,124 @@ static INLINE void i_real_scasw(void)
    CLK(4); 
 }
 
+static void DoOP(uint8 opcode);
+
+/* Consecutive prefixes decoded before the CPU loop gets control back.
+ * Bounds the work done when the program counter runs into memory that
+ * holds nothing but prefix bytes. */
+#define PREFIX_RUN_MAX 256
+
+static INLINE bool IsPrefix(uint8 opcode)
+{
+   switch(opcode)
+   {
+      case 0x26:
+      case 0x2e:
+      case 0x36:
+      case 0x3e:
+      case 0xf0:
+      case 0xf2:
+      case 0xf3:
+         return true;
+   }
+   return false;
+}
+
+static INLINE bool SetSegPrefix(uint8 opcode)
+{
+   switch(opcode)
+   {
+      case 0x26: prefix_base = I.sregs[DS1] << 4; break;
+      case 0x2e: prefix_base = I.sregs[PS]  << 4; break;
+      case 0x36: prefix_base = I.sregs[SS]  << 4; break;
+      case 0x3e: prefix_base = I.sregs[DS0] << 4; break;
+      default:   return false;
+   }
+   seg_prefix = true;
+   return true;
+}
+
+/* We put CHK_ICOUNT *after* the first iteration has completed, to match real behavior. */
+#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; break; }
+
+#define REP_STRING(func) \
+   CLK(5); \
+   if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while(I.regs.w[CW] > 0)
+
+/* CMPS and SCAS also stop once ZF no longer matches the prefix */
+#define REP_STRING_ZF(func, cycles) \
+   CLK(5); \
+   if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CLK(cycles); CHK_ICOUNT(I.regs.w[CW] && ZF == rep_zf); } while(I.regs.w[CW] > 0 && ZF == rep_zf)
+
+/* Returns false, with nothing executed, if opcode is not a string instruction. */
+static bool DoRepString(uint8 opcode, int rep_zf)
+{
+   switch(opcode)
+   {
+      case 0x6c: REP_STRING(i_real_insb);  break;
+      case 0x6d: REP_STRING(i_real_insw);  break;
+      case 0x6e: REP_STRING(i_real_outsb); break;
+      case 0x6f: REP_STRING(i_real_outsw); break;
+      case 0xa4: REP_STRING(i_real_movsb); break;
+      case 0xa5: REP_STRING(i_real_movsw); break;
+      case 0xa6: REP_STRING_ZF(i_real_cmpsb, 3); break; /* 6 + 3 = 9 */
+      case 0xa7: REP_STRING_ZF(i_real_cmpsw, 3); break; /* 6 + 3 = 9 */
+      case 0xaa: REP_STRING(i_real_stosb); break;
+      case 0xab: REP_STRING(i_real_stosw); break;
+      case 0xac: REP_STRING(i_real_lodsb); break;
+      case 0xad: REP_STRING(i_real_lodsw); break;
+      case 0xae: REP_STRING_ZF(i_real_scasb, 0); break;
+      case 0xaf: REP_STRING_ZF(i_real_scasw, 0); break;
+      default:   return false;
+   }
+   return true;
+}
+
+/* Decodes a run of prefixes iteratively, then executes the instruction
+ * they apply to. */
+static void DoPrefixed(uint8 opcode)
+{
+   unsigned run;
+
+   for(run = 1; ; run++)
+   {
+      if(opcode == 0xf2 || opcode == 0xf3)
+      {
+         int rep_zf = (opcode == 0xf3);
+
+         opcode = FETCHOP;
+         if(SetSegPrefix(opcode))
+         {
+            opcode = FETCHOP;
+            CLK(2);
+         }
+         if(DoRepString(opcode, rep_zf))
+            break;
+      }
+      else
+      {
+         SetSegPrefix(opcode);
+         CLK(1);
+         opcode = FETCHOP;
+      }
+
+      if(!IsPrefix(opcode))
+      {
+         DoOP(opcode);
+         break;
+      }
+
+      if(run == PREFIX_RUN_MAX)
+      {
+         I.pc--;
+         CLK(PREFIX_RUN_MAX);
+         break;
+      }
+   }
+
+   seg_prefix = false;
+}
+
 static void DoOP(uint8 opcode)
 {
 #define OP(num, func_name) case num: 
@@ -822,7 +940,6 @@ static void DoOP(uint8 opcode)
          OP( 0x23, i_and_r16w ) { DEF_r16w;	ANDW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x24, i_and_ald8 ) { DEF_ald8;	ANDB;	I.regs.b[AL]=dst;			CLK(1);				} OP_EPILOGUE;
          OP( 0x25, i_and_axd16) { DEF_axd16;	ANDW;	I.regs.w[AW]=dst;			CLK(1);	} OP_EPILOGUE;
-         OP( 0x26, i_ds1      ) { seg_prefix=true;	prefix_base=I.sregs[DS1]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
          OP( 0x27, i_daa      ) { ADJ4(6,0x60);									CLK(10);	} OP_EPILOGUE;
 
          OP( 0x28, i_sub_br8  ) { DEF_br8;	SUBB;	PutbackRMByte(ModRM,dst);	CLKM(3,1); 		} OP_EPILOGUE;
@@ -831,7 +948,6 @@ static void DoOP(uint8 opcode)
          OP( 0x2b, i_sub_r16w ) { DEF_r16w;	SUBW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x2c, i_sub_ald8 ) { DEF_ald8;	SUBB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
          OP( 0x2d, i_sub_axd16) { DEF_axd16;	SUBW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
-         OP( 0x2e, i_ps       ) { seg_prefix=true;	prefix_base=I.sregs[PS]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
          OP( 0x2f, i_das      ) { ADJ4(-6,-0x60);						CLK(10);	} OP_EPILOGUE;
 
          OP( 0x30, i_xor_br8  ) { DEF_br8;	XORB;	PutbackRMByte(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
@@ -840,7 +956,6 @@ static void DoOP(uint8 opcode)
          OP( 0x33, i_xor_r16w ) { DEF_r16w;	XORW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x34, i_xor_ald8 ) { DEF_ald8;	XORB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
          OP( 0x35, i_xor_axd16) { DEF_axd16;	XORW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
-         OP( 0x36, i_ss       ) { seg_prefix=true;	prefix_base=I.sregs[SS]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
          OP( 0x37, i_aaa      ) { ADJB(6,1);						CLK(9);			} OP_EPILOGUE;
 
          OP( 0x38, i_cmp_br8  ) { DEF_br8;	SUBB;					CLKM(2,1); 		} OP_EPILOGUE;
@@ -849,7 +964,6 @@ static void DoOP(uint8 opcode)
          OP( 0x3b, i_cmp_r16w ) { DEF_r16w;	SUBW;					CLKM(2,1); 		} OP_EPILOGUE;
          OP( 0x3c, i_cmp_ald8 ) { DEF_ald8;	SUBB;					CLK(1); 		} OP_EPILOGUE;
          OP( 0x3d, i_cmp_axd16) { DEF_axd16;	SUBW;					CLK(1);			} OP_EPILOGUE;
-         OP( 0x3e, i_ds0      ) { seg_prefix=true;	prefix_base=I.sregs[DS0]<<4;	CLK(1);		DoOP(FETCHOP);	seg_prefix=false; } OP_EPILOGUE;
          OP( 0x3f, i_aas      ) { ADJB(-6,-1);						CLK(9);	} OP_EPILOGUE;
 
          OP( 0x40, i_inc_ax  ) { IncWordReg(AW);		CLK(1);	} OP_EPILOGUE;
@@ -1045,7 +1159,7 @@ static void DoOP(uint8 opcode)
          OP( 0x99, i_cwd       ) { I.regs.w[DW] = (I.regs.b[AH] & 0x80) ? 0xffff : 0;	CLK(1);	} OP_EPILOGUE;
 
          OP( 0x9a, i_call_far  ) { uint32 tmp, tmp2;	FETCHuint16(tmp); FETCHuint16(tmp2); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = (uint16)tmp; I.sregs[PS] = (uint16)tmp2; CLK(10); } OP_EPILOGUE;
-         OP( 0x9b, i_poll      ) {  } OP_EPILOGUE;
+         OP( 0x9b, i_poll      ) { CLK(9); } OP_EPILOGUE; /* POLL pin is held low, so this never waits */
          OP( 0x9c, i_pushf     ) { i_real_pushf(); } OP_EPILOGUE;
          OP( 0x9d, i_popf      ) { i_real_popf();  } OP_EPILOGUE;
          OP( 0x9e, i_sahf      ) { uint32 tmp = (CompressFlags() & 0xff00) | (I.regs.b[AH] & 0xd5); ExpandFlags(tmp); CLK(4); } OP_EPILOGUE;
@@ -1271,72 +1385,15 @@ static void DoOP(uint8 opcode)
          OP( 0xee, i_outdxal  ) { write_port(I.regs.w[DW], I.regs.b[AL]); CLK(6); } OP_EPILOGUE;
          OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW];	write_port(port, I.regs.b[AL]);	write_port(port+1, I.regs.b[AH]); CLK(6); } OP_EPILOGUE;
 
-         /* NEC calls it "BUSLOCK" */
-         OP( 0xf0, i_lock     ) { CLK(1); DoOP(FETCHOP); } OP_EPILOGUE;
-
-         /* We put CHK_ICOUNT *after* the first iteration has completed, to match real behavior. */
-#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; break; }
-
-         OP( 0xf2, i_repne    ) 
-         { 
-            uint32 next = FETCHOP; 
-
-            switch(next) { /* Segments */
-               case 0x26:	seg_prefix=true;	prefix_base=I.sregs[DS1]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x2e:	seg_prefix=true;	prefix_base=I.sregs[PS]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x36:	seg_prefix=true;	prefix_base=I.sregs[SS]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x3e:	seg_prefix=true;	prefix_base=I.sregs[DS0]<<4;	next = FETCHOP;	CLK(2); break;
-            }
-
-            switch(next) {
-               case 0x6c:	CLK(5); if (I.regs.w[CW]) do { i_real_insb();  I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6d:  CLK(5); if (I.regs.w[CW]) do { i_real_insw();  I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6e:	CLK(5); if (I.regs.w[CW]) do { i_real_outsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6f:  CLK(5); if (I.regs.w[CW]) do { i_real_outsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa4:	CLK(5); if (I.regs.w[CW]) do { i_real_movsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa5:  CLK(5); if (I.regs.w[CW]) do { i_real_movsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa6:	CLK(5); if (I.regs.w[CW]) do { i_real_cmpsb(); I.regs.w[CW]--; CLK(3); CHK_ICOUNT(I.regs.w[CW] && ZF == 0); /* 6 + 3 = 9 */ } while (I.regs.w[CW]>0 && ZF==0); break;
-               case 0xa7:	CLK(5); if (I.regs.w[CW]) do { i_real_cmpsw(); I.regs.w[CW]--; CLK(3); CHK_ICOUNT(I.regs.w[CW] && ZF == 0); /* 6 + 3 = 9 */ } while (I.regs.w[CW]>0 && ZF==0); break;
-               case 0xaa:	CLK(5); if (I.regs.w[CW]) do { i_real_stosb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xab:  CLK(5); if (I.regs.w[CW]) do { i_real_stosw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xac:	CLK(5); if (I.regs.w[CW]) do { i_real_lodsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xad:  CLK(5); if (I.regs.w[CW]) do { i_real_lodsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xae:	CLK(5); if (I.regs.w[CW]) do { i_real_scasb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 0); } while (I.regs.w[CW]>0 && ZF==0); break;
-               case 0xaf:	CLK(5); if (I.regs.w[CW]) do { i_real_scasw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 0); } while (I.regs.w[CW]>0 && ZF==0); break;
-               default: DoOP(next); break;
-            }
-            seg_prefix=false;
-         } OP_EPILOGUE;
-
-         OP( 0xf3, i_repe) 
-         { 
-            uint32 next = FETCHOP;
-
-            switch(next) { /* Segments */
-               case 0x26:	seg_prefix=true;	prefix_base=I.sregs[DS1]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x2e:	seg_prefix=true;	prefix_base=I.sregs[PS]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x36:	seg_prefix=true;	prefix_base=I.sregs[SS]<<4;	next = FETCHOP;	CLK(2); break;
-               case 0x3e:	seg_prefix=true;	prefix_base=I.sregs[DS0]<<4;	next = FETCHOP;	CLK(2); break;
-            }
-            switch(next) {
-               case 0x6c:	CLK(5); if (I.regs.w[CW]) do { i_real_insb();  I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6d:  CLK(5); if (I.regs.w[CW]) do { i_real_insw();  I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6e:	CLK(5); if (I.regs.w[CW]) do { i_real_outsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0x6f:  CLK(5); if (I.regs.w[CW]) do { i_real_outsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa4:	CLK(5); if (I.regs.w[CW]) do { i_real_movsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa5:  CLK(5); if (I.regs.w[CW]) do { i_real_movsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xa6:	CLK(5); if (I.regs.w[CW]) do { i_real_cmpsb(); I.regs.w[CW]--; CLK(3); CHK_ICOUNT(I.regs.w[CW] && ZF == 1); /* 6 + 3 = 9 */ } while (I.regs.w[CW]>0 && ZF==1); break;
-               case 0xa7:	CLK(5); if (I.regs.w[CW]) do { i_real_cmpsw(); I.regs.w[CW]--; CLK(3); CHK_ICOUNT(I.regs.w[CW] && ZF == 1);/* 6 + 3 = 9 */ } while (I.regs.w[CW]>0 && ZF==1); break;
-               case 0xaa:	CLK(5); if (I.regs.w[CW]) do { i_real_stosb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xab:  CLK(5); if (I.regs.w[CW]) do { i_real_stosw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xac:	CLK(5); if (I.regs.w[CW]) do { i_real_lodsb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xad:  CLK(5); if (I.regs.w[CW]) do { i_real_lodsw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while (I.regs.w[CW]>0); break;
-               case 0xae:	CLK(5); if (I.regs.w[CW]) do { i_real_scasb(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 1); } while (I.regs.w[CW]>0 && ZF==1); break;
-               case 0xaf:	CLK(5); if (I.regs.w[CW]) do { i_real_scasw(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW] && ZF == 1); } while (I.regs.w[CW]>0 && ZF==1); break;
-               default: DoOP(next); break;
-            }
-            seg_prefix=false;
-         } OP_EPILOGUE;
+         /* Segment overrides, BUSLOCK, REPNE and REPE */
+      case 0x26:
+      case 0x2e:
+      case 0x36:
+      case 0x3e:
+      case 0xf0:
+      case 0xf2:
+      case 0xf3:
+         DoPrefixed(opcode); OP_EPILOGUE;
 
          OP( 0xf4, i_hlt ) { InHLT = true; CheckInHLT(); } OP_EPILOGUE;
 

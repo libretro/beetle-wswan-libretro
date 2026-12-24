@@ -1,0 +1,162 @@
+/* V30MZ: cycle accounting and prefix decoding. */
+
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "mednafen/wswan/wswan.h"
+#include "mednafen/state.h"
+#include "mednafen/wswan/v30mz.h"
+#include "mednafen/wswan/interrupt.h"
+
+#define CODE_SEG  0x1000
+#define CODE      (CODE_SEG << 4)
+#define READ_MAX  20000
+
+static uint8 ram[1 << 20];
+static jmp_buf runaway;
+static long reads;
+static int failures;
+
+static uint8 read_mem(uint32 addr)
+{
+   if (++reads > READ_MAX)
+      longjmp(runaway, 1);
+   return ram[addr & 0xFFFFF];
+}
+
+static void write_mem(uint32 addr, uint8 val) { ram[addr & 0xFFFFF] = val; }
+static uint8 read_port(uint32 port)           { (void)port; return 0; }
+static void write_port(uint32 port, uint8 val) { (void)port; (void)val; }
+
+/* The CPU core's only dependencies on the rest of the emulator */
+void WSwan_InterruptCheck(void) { }
+
+int MDFNSS_StateAction(void *st, int load, int data_only, SFORMAT *sf,
+      const char *name, bool optional)
+{
+   (void)st; (void)load; (void)data_only; (void)sf; (void)name; (void)optional;
+   return 1;
+}
+
+static void check(int ok, const char *what)
+{
+   printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
+   if (!ok)
+      failures++;
+}
+
+static void setup(const uint8 *code, unsigned len)
+{
+   memset(ram, 0x90, sizeof(ram));
+   memcpy(ram + CODE, code, len);
+   v30mz_reset();
+   v30mz_set_reg(NEC_PS,  CODE_SEG);
+   v30mz_set_reg(NEC_PC,  0);
+   v30mz_set_reg(NEC_SS,  0x3000);
+   v30mz_set_reg(NEC_SP,  0x1000);
+   v30mz_set_reg(NEC_DS0, 0x4000);
+   v30mz_set_reg(NEC_DS1, 0x5000);
+   reads = 0;
+}
+
+/* Fills the code segment with a byte pair; the CPU must hand back control. */
+static int returns_from(uint8 a, uint8 b)
+{
+   unsigned i;
+   setup(&a, 1);
+   for (i = 0; i < 0x10000; i += 2)
+   {
+      ram[CODE + i]     = a;
+      ram[CODE + i + 1] = b;
+   }
+   if (setjmp(runaway))
+      return 0;
+   v30mz_execute(256);
+   return 1;
+}
+
+/* Runs until PC has passed len bytes, one instruction at a time. */
+static unsigned cycles_for(const uint8 *code, unsigned len)
+{
+   setup(code, len);
+   if (setjmp(runaway))
+      return 0;
+   while (v30mz_get_reg(NEC_PC) < len)
+   {
+      v30mz_ICount = 0;
+      v30mz_execute(1);
+   }
+   return v30mz_timestamp;
+}
+
+int main(void)
+{
+   static const uint8 poll_op[]     = { 0x9b };
+   static const uint8 es_mov[]      = { 0x26, 0xa0, 0x34, 0x12 };
+   static const uint8 many_es_mov[] = { 0x2e, 0x36, 0xf0, 0x26, 0xa0, 0x34, 0x12, 0xa0, 0x34, 0x12 };
+   static const uint8 rep_es[]      = { 0xf3, 0x26, 0xa4 };
+   static const uint8 es_rep[]      = { 0x26, 0xf3, 0xa4 };
+   static const uint8 undefined[][2] = {
+      { 0xf6, 0xc8 }, { 0xf7, 0xc8 }, { 0xfe, 0xd0 }, { 0xfe, 0xd8 },
+      { 0xfe, 0xe0 }, { 0xfe, 0xe8 }, { 0xfe, 0xf0 }, { 0xfe, 0xf8 },
+      { 0xff, 0xff }
+   };
+   static const uint8 prefixes[] = { 0x26, 0x2e, 0x36, 0x3e, 0xf0, 0xf2, 0xf3 };
+   char what[64];
+   unsigned i, k;
+
+   v30mz_init(read_mem, write_mem, read_port, write_port);
+
+   check(cycles_for(poll_op, 1) == 9, "POLL takes 9 cycles");
+
+   for (i = 0; i < sizeof(undefined) / sizeof(undefined[0]); i++)
+   {
+      sprintf(what, "segment of %02X %02X returns", undefined[i][0], undefined[i][1]);
+      check(returns_from(undefined[i][0], undefined[i][1]), what);
+   }
+
+   cycles_for(es_mov, sizeof(es_mov));
+   setup(es_mov, sizeof(es_mov));
+   ram[0x51234] = 0xAB;
+   v30mz_execute(1);
+   check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xAB, "segment override is applied");
+
+   setup(many_es_mov, sizeof(many_es_mov));
+   ram[0x51234] = 0xAB;
+   ram[0x41234] = 0xCD;
+   v30mz_execute(1);
+   check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xAB && v30mz_get_reg(NEC_PC) == 7,
+         "last of several overrides wins");
+   v30mz_ICount = 0;
+   v30mz_execute(1);
+   check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xCD, "override ends with its instruction");
+
+   for (k = 0; k < 2; k++)
+   {
+      int same = 1;
+      setup(k ? es_rep : rep_es, 3);
+      for (i = 0; i < 200; i++)
+         ram[0x50000 + i] = (uint8)(i * 7 + 1);
+      v30mz_set_reg(NEC_IX, 0);
+      v30mz_set_reg(NEC_IY, 0x800);
+      v30mz_set_reg(NEC_CW, 200);
+      /* Small budgets interrupt and resume the transfer */
+      while (v30mz_get_reg(NEC_PC) < 3)
+         v30mz_execute(16);
+      for (i = 0; i < 200; i++)
+         same &= ram[0x50800 + i] == (uint8)(i * 7 + 1);
+      check(same && v30mz_get_reg(NEC_CW) == 0, k
+            ? "override + REP MOVSB resumes" : "REP + override MOVSB resumes");
+   }
+
+   /* Last, because decoding these recursively exhausts the stack */
+   for (i = 0; i < sizeof(prefixes); i++)
+   {
+      sprintf(what, "segment of %02X prefixes returns", prefixes[i]);
+      check(returns_from(prefixes[i], prefixes[i]), what);
+   }
+
+   printf("%d failure(s)\n", failures);
+   return failures != 0;
+}
