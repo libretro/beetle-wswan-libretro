@@ -103,6 +103,20 @@ static long idiv(const uint8 *code, uint16 dx, uint16 ax, uint16 bx)
    return (v30mz_get_reg(NEC_PS) == 0x2000) ? -1 : (long)v30mz_get_reg(NEC_AW);
 }
 
+/* Runs ADC or SBB AL, BL with the carry set and returns the flags. */
+static unsigned flags_after(uint8 opcode, uint8 al, uint8 bl)
+{
+   uint8 code[2];
+   code[0] = opcode;
+   code[1] = 0xc3;
+   setup(code, 2);
+   v30mz_set_reg(NEC_AW, al);
+   v30mz_set_reg(NEC_BW, bl);
+   v30mz_set_reg(NEC_FLAGS, 1);
+   v30mz_execute(1);
+   return v30mz_get_reg(NEC_FLAGS);
+}
+
 int main(void)
 {
    static const uint8 poll_op[]     = { 0x9b };
@@ -152,6 +166,13 @@ int main(void)
    check(idiv(idiv16, 0xffff, 0x8000, 0x0001) == 0x8000, "IDIV with a quotient of -32768");
    check(idiv(idiv8,  0x0000, 0x0080, 0x0001) == -1, "IDIV with a quotient of 128 traps");
    check(idiv(idiv8,  0x0000, 0xff80, 0x0001) == 0x0080, "IDIV with a quotient of -128");
+
+   check((flags_after(0x12, 0x00, 0x7f) & 0x810) == 0x810,
+         "ADC of 7F and carry overflows and half-carries");
+   check((flags_after(0x1a, 0x00, 0x7f) & 0x810) == 0x010,
+         "SBB of 7F and borrow only half-borrows");
+   check((flags_after(0x1a, 0xff, 0x7f) & 0x810) == 0x810,
+         "SBB of 7F and borrow from -1 overflows and half-borrows");
 
    /* A frame size of -1 copies a word to the address after it */
    setup(enter, sizeof(enter));
