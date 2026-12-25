@@ -31,7 +31,11 @@ static void write_port(uint32 port, uint8 val) { (void)port; (void)val; }
 
 /* The CPU core's only dependencies on the rest of the emulator */
 bool WSwan_InterruptPending;
-void WSwan_InterruptCheck(void) { }
+void WSwan_InterruptCheck(void)
+{
+   if (WSwan_InterruptPending)
+      v30mz_int(0x20, false);
+}
 
 int MDFNSS_StateAction(void *st, int load, int data_only, SFORMAT *sf,
       const char *name, bool optional)
@@ -117,6 +121,36 @@ static unsigned flags_after(uint8 opcode, uint8 al, uint8 bl)
    return v30mz_get_reg(NEC_FLAGS);
 }
 
+/* Returns the address that the first interrupt or trap was taken at, with an
+ * interrupt pending all along. */
+static long taken_at(const uint8 *code, unsigned len, unsigned flags, bool irq)
+{
+   long ret = -1;
+   unsigned i;
+
+   setup(code, len);
+   for (i = 0; i < 12; i++)
+      ram[i * 4 + 3] = 0x20; /* All vectors: 2000:0000 */
+   for (i = 0; i < 12; i++)
+      ram[i * 4] = ram[i * 4 + 1] = ram[i * 4 + 2] = 0;
+   v30mz_set_reg(NEC_BW, 0x3000);
+   v30mz_set_reg(NEC_FLAGS, flags);
+   ram[0x31000] = 0x00; /* Popped flags: IF */
+   ram[0x31001] = 0x02;
+   WSwan_InterruptPending = irq;
+   for (i = 0; i < 8 && ret < 0; i++)
+   {
+      v30mz_execute(1 - v30mz_ICount);
+      if (v30mz_get_reg(NEC_PS) == 0x2000)
+      {
+         unsigned sp = 0x30000 + v30mz_get_reg(NEC_SP);
+         ret = ram[sp] | (ram[sp + 1] << 8);
+      }
+   }
+   WSwan_InterruptPending = false;
+   return ret;
+}
+
 int main(void)
 {
    static const uint8 poll_op[]     = { 0x9b };
@@ -131,6 +165,12 @@ int main(void)
    static const uint8 call_far[]    = { 0xff, 0x1f };
    static const uint8 idiv8[]       = { 0xf6, 0xfb };
    static const uint8 idiv16[]      = { 0xf7, 0xfb };
+   static const uint8 sti[]         = { 0xfb, 0x90, 0x90 };
+   static const uint8 sti_sti[]     = { 0xfb, 0xfb, 0x90 };
+   static const uint8 sti_cli[]     = { 0xfb, 0xfa, 0x90 };
+   static const uint8 popf[]        = { 0x9d, 0x90, 0x90 };
+   static const uint8 mov_ss[]      = { 0xfb, 0x8e, 0xd3, 0x90 };
+   static const uint8 nops[]        = { 0x90, 0x90, 0x90 };
    static const uint8 undefined[][2] = {
       { 0xf6, 0xc8 }, { 0xf7, 0xc8 }, { 0xfe, 0xd0 }, { 0xfe, 0xd8 },
       { 0xfe, 0xe0 }, { 0xfe, 0xe8 }, { 0xfe, 0xf0 }, { 0xfe, 0xf8 },
@@ -179,6 +219,14 @@ int main(void)
          "SBB of 7F and borrow only half-borrows");
    check((flags_after(0x1a, 0xff, 0x7f) & 0x810) == 0x810,
          "SBB of 7F and borrow from -1 overflows and half-borrows");
+
+   check(taken_at(sti, 3, 0, true) == 2, "interrupt is taken one instruction after STI");
+   check(taken_at(sti_sti, 3, 0, true) == 2, "a second STI does not delay it further");
+   check(taken_at(sti_cli, 3, 0, true) == -1, "CLI after STI holds it off");
+   check(taken_at(popf, 3, 0, true) == 2, "interrupt is taken one instruction after POPF");
+   check(taken_at(mov_ss, 4, 0, true) == 4, "MOV SS delays it by one instruction");
+   check(taken_at(nops, 3, 0x0100, false) == 1, "trap is taken after one instruction");
+   check(taken_at(nops, 3, 0x0300, true) == 1, "trap comes before a delayed interrupt");
 
    /* The outer frame pointer is copied to the address after it */
    setup(enter, sizeof(enter));

@@ -65,7 +65,6 @@ typedef enum
 
 /* parameter x = result, y = source 1, z = source 2 */
 
-#define SetIF(x)		(I.IF = (x))
 #define SetDF(x)		(I.DF = (x))
 
 #define SetCFB(x)		(I.CarryVal = (x) & 0x100)
@@ -174,6 +173,14 @@ typedef enum
 				| (SF << 7) | (I.TF << 8) | (I.IF << 9) \
 				| (I.DF << 10) | (FLAG_O << 11) | (0xF002))
 
+/* Interrupts are accepted from one instruction after they are enabled */
+#define SetIF(x) \
+{ \
+	if((x) && !I.IF) \
+		Attention |= ATTENTION_NO_POLL; \
+	I.IF = (x); \
+}
+
 #define ExpandFlags(f) \
 { \
 	I.CarryVal = (f) & 1; \
@@ -182,7 +189,8 @@ typedef enum
 	I.ZeroVal = !((f) & 64); \
 	I.SignVal = (f) & 128 ? -1 : 0; \
 	I.TF = ((f) & 256) == 256; \
-	I.IF = ((f) & 512) == 512; \
+	SetIF(((f) & 512) == 512); \
+	Attention = (Attention & ~ATTENTION_TRAP) | (I.TF ? ATTENTION_TRAP : 0); \
 	I.DF = ((f) & 1024) == 1024; \
 	I.OverVal = (f) & 2048; \
 }
@@ -314,6 +322,12 @@ int32 v30mz_ICount;
 
 static v30mz_regs_t I;
 static bool InHLT;
+
+/* What to do before the next instruction */
+#define ATTENTION_TRAP    0x01 /* The trap flag is set: arm the trap */
+#define ATTENTION_ARMED   0x02 /* Take the trap */
+#define ATTENTION_NO_POLL 0x04 /* Accept neither an interrupt nor the trap */
+static uint8 Attention;
 
 static uint32 prefix_base;	/* base address of the latest prefix segment */
 static int8 seg_prefix;		/* prefix segment indicator */
@@ -710,7 +724,7 @@ static bool Div16(uint16 den, bool is_signed)
 static INLINE uint32 ShiftRotate(uint32 op, uint32 val, unsigned count, const unsigned bits)
 {
    const uint32 mask = ((uint32)1 << bits) - 1;
-   unsigned rot      = count % (bits + ((op & 0x10) != 0));
+   unsigned rot      = count & (bits - 1);
    bool flags        = true;
 
    switch(op)
@@ -728,6 +742,7 @@ static INLINE uint32 ShiftRotate(uint32 op, uint32 val, unsigned count, const un
          flags = false;
          break;
       case 0x10: /* RCL */
+         rot  = count % (bits + 1);
          val |= (uint32)CF << bits;
          val  = (val << rot) | (val >> (bits + 1 - rot));
          I.CarryVal = (val >> bits) & 1;
@@ -735,6 +750,7 @@ static INLINE uint32 ShiftRotate(uint32 op, uint32 val, unsigned count, const un
          flags = false;
          break;
       case 0x18: /* RCR */
+         rot  = count % (bits + 1);
          val |= (uint32)CF << bits;
          val  = (val >> rot) | (val << (bits + 1 - rot));
          I.CarryVal = (val >> bits) & 1;
@@ -875,6 +891,7 @@ void v30mz_reset(void)
    prefix_base = 0;
    seg_prefix = 0;
    MulOver8 = MulOver16 = 0;
+   Attention = 0;
    InHLT = 0;
 }
 
@@ -888,6 +905,7 @@ void v30mz_int(uint32 vector, bool IgnoreIF)
 
       PUSH( compr );
       I.TF = I.IF = 0;
+      Attention = 0;
       dest_off = ReadWord(vector);
       dest_seg = ReadWord(vector+2);
       PUSH(I.sregs[PS]);
@@ -907,7 +925,7 @@ static void nec_interrupt(unsigned int_num)
 
    i_real_pushf();
    I.TF = I.IF = 0;	
-
+   Attention &= ATTENTION_ARMED;
 
    dest_off    = ReadWord((int_num)*4);
    dest_seg    = ReadWord((int_num)*4+2);
@@ -1192,8 +1210,21 @@ next:
    if(before <= 0)
       return;
 
-   if(WSwan_InterruptPending)
-      WSwan_InterruptCheck();
+   if(WSwan_InterruptPending | Attention)
+   {
+      if(!(Attention & ATTENTION_NO_POLL))
+      {
+         if(Attention & ATTENTION_ARMED)
+         {
+            nec_interrupt(1);
+            Attention = 0;
+         }
+         WSwan_InterruptCheck();
+      }
+
+      Attention = (Attention & ATTENTION_TRAP)
+         ? (ATTENTION_TRAP | ATTENTION_ARMED) : 0;
+   }
 
    opcode = FETCHOP;
 
@@ -1231,7 +1262,7 @@ dispatch:
          OP( 0x14, i_adc_ald8 ) { DEF_ald8;	ADCB;	I.regs.b[AL]=dst;			CLK(1);				} OP_EPILOGUE;
          OP( 0x15, i_adc_axd16) { DEF_axd16;	ADCW;	I.regs.w[AW]=dst;			CLK(1);				} OP_EPILOGUE;
          OP( 0x16, i_push_ss  ) { PUSH(I.sregs[SS]);		CLK(2);	} OP_EPILOGUE;
-         OP( 0x17, i_pop_ss   ) { POP(I.sregs[SS]);		CLK(3);	} OP_EPILOGUE;
+         OP( 0x17, i_pop_ss   ) { POP(I.sregs[SS]);		Attention |= ATTENTION_NO_POLL; CLK(3);	} OP_EPILOGUE;
 
          OP( 0x18, i_sbb_br8  ) { DEF_br8;	SBBB;	PutbackRMByte(ModRM,dst);	CLKM(3,1); 		} OP_EPILOGUE;
          OP( 0x19, i_sbb_wr16 ) { DEF_wr16;	SBBW;	PutbackRMWord(ModRM,dst);	CLKM(3,1);	} OP_EPILOGUE;
@@ -1444,7 +1475,7 @@ dispatch:
             switch (ModRM & 0x18) {
                case 0x00: I.sregs[DS1] = src; break; /* mov ds1,ew */
                case 0x08: I.sregs[PS] = src; break; /* mov cs,ew */
-               case 0x10: I.sregs[SS] = src; break; /* mov ss,ew */
+               case 0x10: I.sregs[SS] = src; Attention |= ATTENTION_NO_POLL; break; /* mov ss,ew */
                case 0x18: I.sregs[DS0] = src; break; /* mov ds0,ew */
             }
          } OP_EPILOGUE;
@@ -1677,7 +1708,7 @@ dispatch:
 
          OP( 0xf8, i_clc   ) { I.CarryVal = 0;	CLK(4);	} OP_EPILOGUE;
          OP( 0xf9, i_stc   ) { I.CarryVal = 1;	CLK(4);	} OP_EPILOGUE;
-         OP( 0xfa, i_di    ) { SetIF(0);		CLK(4);	} OP_EPILOGUE;
+         OP( 0xfa, i_di    ) { I.IF = 0;		CLK(4);	} OP_EPILOGUE;
          OP( 0xfb, i_ei    ) { SetIF(1);		CLK(4);	} OP_EPILOGUE;
          OP( 0xfc, i_cld   ) { SetDF(0);		CLK(4);	} OP_EPILOGUE;
          OP( 0xfd, i_std   ) { SetDF(1);		CLK(4);	} OP_EPILOGUE;
@@ -1805,8 +1836,11 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
       SFEND
    };
 
-   /* The multiplier's flags go in bits of the PSW that have a fixed value */
-   PSW = (CompressFlags() & ~0x0028) | (MulOver8 << 3) | (MulOver16 << 5);
+   /* The multiplier's flags and the state of traps go in bits of the PSW
+    * that have a fixed value */
+   PSW = (CompressFlags() & ~0x102a) | (MulOver8 << 3) | (MulOver16 << 5)
+      | ((Attention & ATTENTION_NO_POLL) ? 0 : 0x0002)
+      | ((Attention & ATTENTION_ARMED) ? 0 : 0x1000);
 
    ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false);
 
@@ -1821,6 +1855,9 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
       ExpandFlags(PSW);
       MulOver8  = (PSW >> 3) & 1;
       MulOver16 = (PSW >> 5) & 1;
+      Attention = (I.TF ? ATTENTION_TRAP : 0)
+         | ((PSW & 0x0002) ? 0 : ATTENTION_NO_POLL)
+         | ((PSW & 0x1000) ? 0 : ATTENTION_ARMED);
    }
 
    return 1;
