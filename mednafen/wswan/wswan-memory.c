@@ -187,6 +187,17 @@ static void UpdateReadMap(void)
       v30mz_read_map[i] = &wsCartROM[((((BankSelector[0] & 0xF) << 4) | i) & bank_mask) << 16];
 }
 
+/* Lends the CPU the RAM that WriteMemCore() only stores to: all but the sound
+ * samples, the tiles and the palettes */
+void WSwan_UpdateWriteMap(void)
+{
+   v30mz_ram = wsRAM;
+   memset(v30mz_ram_plain, true, sizeof(v30mz_ram_plain));
+   memset(&v30mz_ram_plain[0x2000 >> 6], false, 0xA000 >> 6);
+   memset(&v30mz_ram_plain[0xFE00 >> 6], false, 0x0200 >> 6);
+   v30mz_ram_plain[SampleRAMPos] = false;
+}
+
 static INLINE uint8 ReadMemCore(uint32 A, bool ww)
 {
    uint8 bank_num;

@@ -43,6 +43,12 @@ extern MDFN_HIDDEN uint32 v30mz_budget_end;
  * NULL go through readmem20. v30mz_init() clears the map. */
 extern MDFN_HIDDEN const uint8 *v30mz_read_map[16];
 
+/* Lends the CPU direct write access to the 64KB of RAM at address 0, for the
+ * 64-byte blocks marked plain. Other writes go through writemem20.
+ * v30mz_init() clears the marks. */
+extern MDFN_HIDDEN uint8 *v30mz_ram;
+extern MDFN_HIDDEN uint8 v30mz_ram_plain[1024];
+
 void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), uint8 (*readport)(uint32), void (*writeport)(uint32, uint8));
 void v30mz_set_reg(int, unsigned);
 void v30mz_reset(void);

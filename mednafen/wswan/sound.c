@@ -277,7 +277,13 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
    {
       case 0x6A: HVoiceCtrl = V; break;
       case 0x6B: HVoiceChanCtrl = V & 0x6F; break;
-      case 0x8F: SampleRAMPos = V; break;
+      case 0x8F:
+         if(V != SampleRAMPos)
+         {
+            SampleRAMPos = V;
+            WSwan_UpdateWriteMap();
+         }
+         break;
       case 0x95: HyperVoice = V; break; /* Pick a port, any port?! */
    }
    WSwan_SoundUpdate();
@@ -371,6 +377,7 @@ bool WSwan_SetSoundRate(uint32 rate)
 
 int WSwan_SoundStateAction(StateMem *sm, int load, int data_only)
 {
+   int ok;
    SFORMAT StateRegs[] =
    {
       SFARRAY16(period, 4),
@@ -425,7 +432,12 @@ int WSwan_SoundStateAction(StateMem *sm, int load, int data_only)
    else
       BlipValid = 0;
 
-   if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "PSG", false))
+   ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "PSG", false);
+
+   if(load)
+      WSwan_UpdateWriteMap();
+
+   if(!ok)
       return 0;
 
    if(load)
@@ -484,6 +496,7 @@ void WSwan_SoundReset(void)
    sweep_8192_divider = 8192;
    sweep_counter = 0;
    SampleRAMPos = 0;
+   WSwan_UpdateWriteMap();
 
    for(ch = 0; ch < 4; ch++)
       period_counter[ch] = 1;

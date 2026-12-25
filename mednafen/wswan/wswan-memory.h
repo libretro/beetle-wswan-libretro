@@ -41,6 +41,9 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_CheckSoundDMA(void);
 
+/* Call when SampleRAMPos has changed */
+void WSwan_UpdateWriteMap(void);
+
 #ifdef __cplusplus
 }
 #endif

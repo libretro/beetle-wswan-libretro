@@ -111,14 +111,14 @@ typedef enum
 #define GetMemB(Seg,Off) ((uint8)PhysRead8((DefaultBase(Seg)+(Off))))
 #define GetMemW(Seg,Off) ((uint16)PhysRead16((DefaultBase(Seg)+(Off))))
 
-#define PutMemB(Seg,Off,x) { cpu_writemem20((DefaultBase(Seg)+(Off)),(x)); }
-#define PutMemW(Seg,Off,x) { PutMemB(Seg,Off,(x)&0xff); PutMemB(Seg,(Off)+1,(uint8)((x)>>8)); }
+#define PutMemB(Seg,Off,x) { PhysWrite8((DefaultBase(Seg)+(Off)),(x)); }
+#define PutMemW(Seg,Off,x) { PhysWrite16((DefaultBase(Seg)+(Off)),(x)); }
 
 /* Todo:  Remove these later - plus readword could overflow */
 #define ReadByte(ea) ((uint8)PhysRead8((ea)))
 #define ReadWord(ea) (PhysRead16((ea)))
-#define WriteByte(ea,val) { cpu_writemem20((ea),val); }
-#define WriteWord(ea,val) { cpu_writemem20((ea),(uint8)(val)); cpu_writemem20(((ea)+1),(val)>>8); }
+#define WriteByte(ea,val) { PhysWrite8((ea),val); }
+#define WriteWord(ea,val) { PhysWrite16((ea),val); }
 
 #define read_port(port) cpu_readport(port)
 #define write_port(port,val) cpu_writeport(port,val)
@@ -325,6 +325,8 @@ static void (*cpu_writeport)(uint32, uint8) = NULL;
 static uint8 (*cpu_readmem20)(uint32) = NULL;
 
 const uint8 *v30mz_read_map[16];
+uint8 *v30mz_ram;
+uint8 v30mz_ram_plain[1024];
 
 /* Opcode fetches use this directly; everything else goes through
  * PhysRead8() to keep RunOpcodes() compact. */
@@ -356,6 +358,30 @@ static uint16 PhysRead16(uint32 addr)
    ret  = PhysFetch8(addr);
    ret |= PhysFetch8(addr + 1) << 8;
    return ret;
+}
+
+static void PhysWrite8(uint32 addr, uint8 val)
+{
+   if(addr < 0x10000 && v30mz_ram_plain[addr >> 6])
+      v30mz_ram[addr] = val;
+   else
+      cpu_writemem20(addr, val);
+}
+
+static void PhysWrite16(uint32 addr, uint16 val)
+{
+   if(addr < 0xFFFF && v30mz_ram_plain[addr >> 6]
+         && v30mz_ram_plain[(addr + 1) >> 6])
+   {
+      uint8 *ram = v30mz_ram + addr;
+      ram[0]     = (uint8)val;
+      ram[1]     = val >> 8;
+   }
+   else
+   {
+      cpu_writemem20(addr, (uint8)val);
+      cpu_writemem20(addr + 1, val >> 8);
+   }
 }
 
 /***************************************************************************/
@@ -563,6 +589,7 @@ void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), ui
    cpu_writeport = writeport;
 
    memset(v30mz_read_map, 0, sizeof(v30mz_read_map));
+   memset(v30mz_ram_plain, 0, sizeof(v30mz_ram_plain));
 }
 
 void v30mz_reset(void)
