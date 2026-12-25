@@ -18,6 +18,7 @@ typedef struct
    long video_frames;
    long audio_frames;
    long lent_frames;
+   int peak[2];
 } output_t;
 
 static unsigned char rom[ROM_SIZE];
@@ -250,7 +251,11 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames)
 {
    size_t i;
    for (i = 0; i < frames * 2; i++)
+   {
+      if (abs(data[i]) > out.peak[i & 1])
+         out.peak[i & 1] = abs(data[i]);
       out.audio_hash = (out.audio_hash * 31 + (unsigned short)data[i]) & 0xFFFFFFFFul;
+   }
    out.audio_frames += (long)frames;
    return frames;
 }
@@ -992,6 +997,13 @@ static void test_ports(void)
    check(ram[0x1000] == 0x00 && ram[0x1001] == 0xFE, "DMA ports need color mode");
    check(ram[0x4000] == 0x5A, "DMA copies");
    check(ram[0x1002] == 1 + 0x8000 / 256, "the CPU waits for DMA");
+   stop();
+
+   pos = begin_program();
+   pos = emit_out(pos, 0x6A, 0x80);
+   pos = emit_out(pos, 0x65, 0x40);
+   run_program(pos, 5);
+   check(out.peak[0] > 1000 && !out.peak[1], "Hyper Voice plays on the left alone");
    stop();
 }
 

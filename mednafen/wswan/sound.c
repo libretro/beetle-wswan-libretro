@@ -38,6 +38,8 @@ static uint8 sweep_step, sweep_value;
 static uint8 noise_control;
 static uint8 control;
 static uint8 output_control;
+static uint8 sound_test;    /* Port 0x95: only bit 1, which speeds the sweep up */
+static uint8 master_volume; /* Port 0x9E, only kept */
 
 static int32 sweep_8192_divider;
 static uint8 sweep_counter;
@@ -45,7 +47,13 @@ uint8 SampleRAMPos;
 
 static int32 sample_cache[4][2];
 
-static uint8 HyperVoice;
+/* Hyper Voice: samples written by sound DMA or the CPU become the output of
+ * the two sides at the rate of its own clock */
+static uint8 HyperVoice[2];    /* Written last, left and right */
+static uint8 HVoiceChanged;    /* Bits 0 and 1: which of them is new */
+static uint8 HVoiceNext;       /* The side that alternating writes go to */
+static uint8 HVoiceClock;
+static int16 HVoiceOutput[2];
 static int32 last_hv_val[2];
 static uint8 HVoiceCtrl, HVoiceChanCtrl;
 
@@ -118,11 +126,17 @@ void WSwan_SoundUpdate(void)
 
    for(ch = 0; ch < 4; ch++)
    {
-      /* Channel is disabled? */
-      if(!(control & (1 << ch)))
-         continue;
+      bool voice = ch == 1 && (control & 0x20); /* Direct D/A mode? */
 
-      if(ch == 1 && (control & 0x20)) /* Direct D/A mode? */
+      /* Channel is disabled? The voice plays regardless. */
+      if(!(control & (1 << ch)) && !voice)
+      {
+         sample_cache[ch][0] = sample_cache[ch][1] = 0;
+         SYNCSAMPLE(now);
+         continue;
+      }
+
+      if(voice)
       {
          MK_SAMPLE_CACHE_VOICE;
          SYNCSAMPLE(now);
@@ -137,6 +151,8 @@ void WSwan_SoundUpdate(void)
          {
             int32 sub_run_time = tmp_run_time;
 
+            if(sound_test & 0x02)
+               sweep_8192_divider = 1;
             if(sub_run_time > sweep_8192_divider)
                sub_run_time = sweep_8192_divider;
 
@@ -168,7 +184,7 @@ void WSwan_SoundUpdate(void)
             tmp_run_time -= sub_run_time;
          }
       }
-      else if(ch == 3 && (control & 0x80) && (noise_control & 0x10)) /* Noise */
+      else if(ch == 3 && ((control & 0x80) || (noise_control & 0x10))) /* Noise */
       {
          uint32 tmp_pt = 2048 - period[ch];
 
@@ -177,9 +193,20 @@ void WSwan_SoundUpdate(void)
          {
             static const uint8 stab[8] = { 14, 10, 13, 4, 8, 6, 9, 11 };
 
-            nreg = ((nreg << 1) | ((1 ^ (nreg >> 7) ^ (nreg >> stab[noise_control & 0x7])) & 1)) & 0x7FFF;
+            sample_pos[ch] = (sample_pos[ch] + 1) & 0x1F;
 
-            MK_SAMPLE_CACHE_NOISE;
+            /* The generator runs on its own; whether it is heard is separate */
+            if(noise_control & 0x10)
+               nreg = ((nreg << 1) | ((1 ^ (nreg >> 7) ^ (nreg >> stab[noise_control & 0x7])) & 1)) & 0x7FFF;
+
+            if(control & 0x80)
+            {
+               MK_SAMPLE_CACHE_NOISE;
+            }
+            else
+            {
+               MK_SAMPLE_CACHE;
+            }
             SYNCSAMPLE(now + period_counter[ch]);
             period_counter[ch] += tmp_pt;
          }
@@ -203,30 +230,79 @@ void WSwan_SoundUpdate(void)
       }
    }
 
-   if(HVoiceCtrl & 0x80)
    {
-      int32 left, right;
-      int16 sample = (uint8)HyperVoice;
+      /* In 11 bits */
+      int32 left  = (HVoiceCtrl & 0x80) ? (HVoiceOutput[0] >> 5) : 0;
+      int32 right = (HVoiceCtrl & 0x80) ? (HVoiceOutput[1] >> 5) : 0;
 
-      switch(HVoiceCtrl & 0xC)
-      {
-         case 0x0: sample = (uint16)sample << (8 - (HVoiceCtrl & 3)); break;
-         case 0x4: sample = (uint16)(sample | -0x100) << (8 - (HVoiceCtrl & 3)); break;
-         case 0x8: sample = (uint16)((int8)sample) << (8 - (HVoiceCtrl & 3)); break;
-         case 0xC: sample = (uint16)sample << 8; break;
-      }
-      /* bring back to 11bit, keeping signedness */
-      sample >>= 5;
-
-      left  = (HVoiceChanCtrl & 0x40) ? sample : 0;
-      right = (HVoiceChanCtrl & 0x20) ? sample : 0;
-
-      Blip_Synth_offset(&WaveSynth, now, left - last_hv_val[0], &sbuf[0]);
-      Blip_Synth_offset(&WaveSynth, now, right - last_hv_val[1], &sbuf[1]);
+      if(left != last_hv_val[0])
+         Blip_Synth_offset(&WaveSynth, now, left - last_hv_val[0], &sbuf[0]);
+      if(right != last_hv_val[1])
+         Blip_Synth_offset(&WaveSynth, now, right - last_hv_val[1], &sbuf[1]);
       last_hv_val[0] = left;
       last_hv_val[1] = right;
    }
    last_ts = now;
+}
+
+static void HyperVoiceWrite(unsigned side, uint8 V)
+{
+   HyperVoice[side]  = V;
+   HVoiceChanged    |= 1 << side;
+}
+
+/* A sample written by the CPU goes to the two sides in turns */
+static void HyperVoiceAlternate(uint8 V)
+{
+   HyperVoiceWrite(HVoiceNext, V);
+   HVoiceNext ^= 1;
+}
+
+void WSwan_HyperVoiceDMA(uint8 V)
+{
+   switch(HVoiceChanCtrl & 0x60)
+   {
+      case 0x00: HyperVoiceAlternate(V); break;
+      case 0x20: HyperVoiceWrite(0, V); HVoiceNext = 0; break;
+      case 0x40: HyperVoiceWrite(1, V); HVoiceNext = 1; break;
+      case 0x60:
+         HyperVoiceWrite(0, V);
+         HyperVoiceWrite(1, V);
+         HVoiceNext = 1;
+         break;
+   }
+}
+
+static int16 HyperVoiceScale(uint8 V)
+{
+   unsigned shift = 8 - (HVoiceCtrl & 3);
+
+   switch(HVoiceCtrl & 0xC)
+   {
+      case 0x0: return (int16)(uint16)(V << shift);
+      case 0x4: return (int16)(uint16)((V | 0xFF00) << shift);
+      case 0x8: return (int16)(uint16)((uint32)(int32)(int8)V << shift);
+      default:  return (int16)(uint16)(V << 8);
+   }
+}
+
+void WSwan_HyperVoiceTick(void)
+{
+   static const uint8 divider[8] = { 1, 2, 3, 4, 5, 6, 8, 12 };
+
+   if(!(HVoiceCtrl & 0x80) || ++HVoiceClock < divider[(HVoiceCtrl >> 4) & 7])
+      return;
+
+   HVoiceClock = 0;
+   if(HVoiceChanged)
+   {
+      if(HVoiceChanged & 1)
+         HVoiceOutput[0] = HyperVoiceScale(HyperVoice[0]);
+      if(HVoiceChanged & 2)
+         HVoiceOutput[1] = HyperVoiceScale(HyperVoice[1]);
+      HVoiceChanged = 0;
+      WSwan_SoundUpdate();
+   }
 }
 
 void WSwan_SoundWrite(uint32 A, uint8 V)
@@ -248,7 +324,7 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
       sweep_value = V;
    else if(A == 0x8D)
    {
-      sweep_step = V;
+      sweep_step = V & 0x1F;
       sweep_counter = sweep_step + 1;
       sweep_8192_divider = 8192;
    }
@@ -270,14 +346,10 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
             sample_pos[n] = 0x1F;
          }
       }
-      control = V;
+      control = V & 0xEF;
    }
    else if(A == 0x91)
       output_control = V & 0xF;
-   else if(A == 0x92)
-      nreg = (nreg & 0xFF00) | (V << 0);
-   else if(A == 0x93)
-      nreg = (nreg & 0x00FF) | ((V & 0x7F) << 8);  
    else if(A == 0x94)
       voice_volume = V & 0xF;
    else switch(A)
@@ -291,7 +363,18 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
             WSwan_UpdateWriteMap();
          }
          break;
-      case 0x95: HyperVoice = V; break; /* Pick a port, any port?! */
+      case 0x95: sound_test = V; break;
+      case 0x9E: master_volume = V & 0x03; break;
+      case 0x64:
+      case 0x65:
+      case 0x66:
+      case 0x67:
+      {
+         int16 *out = &HVoiceOutput[(A >> 1) & 1];
+         *out = (int16)((A & 1) ? ((*out & 0x00FF) | (V << 8)) : ((*out & 0xFF00) | V));
+         break;
+      }
+      case 0x69: HyperVoiceAlternate(V); break;
    }
    WSwan_SoundUpdate();
 }
@@ -323,6 +406,8 @@ uint8 WSwan_SoundRead(uint32 A)
       case 0x92: return((nreg >> 0) & 0xFF);
       case 0x93: return((nreg >> 8) & 0xFF);
       case 0x94: return(voice_volume);
+      case 0x95: return(sound_test);
+      case 0x9E: return(master_volume);
       default:
          break;
    }
@@ -415,7 +500,14 @@ int WSwan_SoundStateAction(StateMem *sm, int load, int data_only)
       SFARRAY32N(&sample_cache[0][0], 8, "sample_cache"),
       SFARRAY32N(&last_val[0][0], 8, "last_val"),
       SFARRAY32N(last_hv_val, 2, "last_hv_val"),
-      SFVAR(HyperVoice),
+      SFVARN(HyperVoice[0], "HyperVoice"),
+      SFVARN(HyperVoice[1], "HyperVoiceR"),
+      SFVAR(HVoiceChanged),
+      SFVAR(HVoiceNext),
+      SFVAR(HVoiceClock),
+      SFARRAY16(HVoiceOutput, 2),
+      SFVAR(sound_test),
+      SFVAR(master_volume),
       SFVARN(BlipState[0].offset, "Blip0.offset"),
       SFVARN(BlipState[0].reader_accum, "Blip0.accum"),
       SFVARN(BlipState[0].sample_rate, "Blip0.rate"),
@@ -437,7 +529,17 @@ int WSwan_SoundStateAction(StateMem *sm, int load, int data_only)
       BlipValid = 1;
    }
    else
+   {
       BlipValid = 0;
+
+      /* Missing from older states */
+      HVoiceChanged   = 0;
+      HVoiceNext      = 0;
+      HVoiceClock     = 0;
+      HVoiceOutput[0] = HVoiceOutput[1] = 0;
+      sound_test      = 0;
+      master_volume   = 3;
+   }
 
    ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "PSG", false);
 
@@ -469,6 +571,8 @@ int WSwan_SoundStateAction(StateMem *sm, int load, int data_only)
        * so the two stay consistent. */
       if(!blip_ok)
          ResetDACLevels();
+
+      HVoiceNext &= 1;
 
       if(sweep_8192_divider < 1)
          sweep_8192_divider = 1;
@@ -514,7 +618,13 @@ void WSwan_SoundReset(void)
    memset(sample_cache, 0, sizeof(sample_cache));
    memset(last_val, 0, sizeof(last_val));
 
-   HyperVoice = 0;
+   HyperVoice[0] = HyperVoice[1] = 0;
+   HVoiceChanged = 0;
+   HVoiceNext = 0;
+   HVoiceClock = 0;
+   HVoiceOutput[0] = HVoiceOutput[1] = 0;
+   sound_test = 0;
+   master_volume = 3;
    last_hv_val[0] = last_hv_val[1] = 0;
    HVoiceCtrl = 0;
    HVoiceChanCtrl = 0;

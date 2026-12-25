@@ -309,7 +309,7 @@ static void ws_CheckDMA(void)
    DMAControl &= ~0x80;
 }
 
-void WSwan_CheckSoundDMA(void)
+static void CheckSoundDMA(void)
 {
    if(!(SoundDMAControl & 0x80))
       return;
@@ -321,7 +321,7 @@ void WSwan_CheckSoundDMA(void)
       uint8 zebyte = hold ? 0 : WSwan_readmem20(SoundDMASource);
 
       if(SoundDMAControl & 0x10)
-         WSwan_SoundWrite(0x95, zebyte); /* Pick a port, any port?! */
+         WSwan_HyperVoiceDMA(zebyte);
       else
          WSwan_SoundWrite(0x89, zebyte);
 
@@ -363,6 +363,12 @@ void WSwan_CheckSoundDMA(void)
    }
 }
 
+void WSwan_CheckSoundDMA(void)
+{
+   CheckSoundDMA();
+   WSwan_HyperVoiceTick();
+}
+
 static INLINE uint8 ReadPortCore(uint32 number, bool ww)
 {
    number &= 0xFF;
@@ -371,7 +377,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
    if(number >= 0x40 && number <= 0x5F && !WSwan_GfxColorMode())
       return(0);
 
-   if((number >= 0x80 && number <= 0x9F) || (number == 0x6A) || (number == 0x6B))
+   if((number >= 0x80 && number <= 0x9F) || (number >= 0x64 && number <= 0x6B))
       return(WSwan_SoundRead(number));
    else if(number <= 0x3F || (number >= 0xA1 && number <= 0xAF) || (number == 0x60))
       return(WSwan_GfxRead(number));
@@ -445,7 +451,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
    if(IOPort >= 0x40 && IOPort <= 0x5F && !WSwan_GfxColorMode())
       return;
 
-   if((IOPort >= 0x80 && IOPort <= 0x9F) || (IOPort == 0x6A) || (IOPort == 0x6B))
+   if((IOPort >= 0x80 && IOPort <= 0x9F) || (IOPort >= 0x64 && IOPort <= 0x6B))
       WSwan_SoundWrite(IOPort, V);
    else if((IOPort >= 0x00 && IOPort <= 0x3F) || (IOPort >= 0xA1 && IOPort <= 0xAF) || (IOPort == 0x60))
       WSwan_GfxWrite(IOPort, V);

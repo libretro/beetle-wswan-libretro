@@ -20,6 +20,10 @@ int WSwan_SoundStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_SoundWrite(uint32, uint8);
 uint8 WSwan_SoundRead(uint32);
+/* Takes a sample from sound DMA */
+void WSwan_HyperVoiceDMA(uint8 V);
+/* To be called at 24000 Hz, after sound DMA */
+void WSwan_HyperVoiceTick(void);
 /* Wave table address in units of 64 bytes. WSwan_SoundUpdate() must be
  * called before the table is written to. */
 extern MDFN_HIDDEN uint8 SampleRAMPos;
