@@ -172,6 +172,9 @@ int main(void)
    static const uint8 popf[]        = { 0x9d, 0x90, 0x90 };
    static const uint8 mov_ss[]      = { 0xfb, 0x8e, 0xd3, 0x90 };
    static const uint8 nops[]        = { 0x90, 0x90, 0x90 };
+   static const uint8 rep_mixed[][5] = {
+      { 0xf3, 0x26, 0x26, 0x26, 0xa4 }, { 0x26, 0xf3, 0xf3, 0xf3, 0xa4 }, { 0x2e, 0xf3, 0x36, 0x26, 0xa4 }
+   };
    static const uint8 undefined[][2] = {
       { 0xf6, 0xc8 }, { 0xf7, 0xc8 }, { 0xfe, 0xd0 }, { 0xfe, 0xd8 },
       { 0xfe, 0xe0 }, { 0xfe, 0xe8 }, { 0xfe, 0xf0 }, { 0xfe, 0xf8 },
@@ -229,6 +232,28 @@ int main(void)
    check(taken_at(mov_ss, 4, 0, true) == 4, "MOV SS delays it by one instruction");
    check(taken_at(nops, 3, 0x0100, false) == 1, "trap is taken after one instruction");
    check(taken_at(nops, 3, 0x0300, true) == 1, "trap comes before a delayed interrupt");
+   check(taken_at(sti, 3, 0x0100, false) == 1, "STI does not delay the trap");
+
+   for (k = 0; k < 3; k++)
+   {
+      int same = 1;
+
+      setup(rep_mixed[k], 5);
+      for (i = 0; i < 200; i++)
+         ram[0x50000 + i] = (uint8)(i * 7 + 1);
+      v30mz_set_reg(NEC_IX, 0);
+      v30mz_set_reg(NEC_IY, 0x800);
+      v30mz_set_reg(NEC_CW, 200);
+      while (v30mz_get_reg(NEC_PC) < 5)
+      {
+         v30mz_execute(16);
+         /* It starts over from the first prefix */
+         same &= v30mz_get_reg(NEC_PC) == 0 || v30mz_get_reg(NEC_CW) == 0;
+      }
+      for (i = 0; i < 200; i++)
+         same &= ram[0x50800 + i] == (uint8)(i * 7 + 1);
+      check(same && v30mz_get_reg(NEC_CW) == 0, "REP MOVSB with many prefixes resumes");
+   }
 
    /* The outer frame pointer is copied to the address after it */
    setup(enter, sizeof(enter));

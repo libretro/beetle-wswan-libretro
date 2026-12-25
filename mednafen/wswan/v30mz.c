@@ -180,7 +180,7 @@ typedef enum
 #define SetIF(x) \
 { \
 	if((x) && !I.IF) \
-		Attention |= ATTENTION_NO_POLL; \
+		Attention |= ATTENTION_NO_IRQ; \
 	I.IF = (x); \
 }
 
@@ -331,6 +331,7 @@ static bool InHLT;
 #define ATTENTION_TRAP    0x01 /* The trap flag is set: arm the trap */
 #define ATTENTION_ARMED   0x02 /* Take the trap */
 #define ATTENTION_NO_POLL 0x04 /* Accept neither an interrupt nor the trap */
+#define ATTENTION_NO_IRQ  0x08 /* Do not accept an interrupt */
 static uint8 Attention;
 
 static uint32 prefix_base;	/* base address of the latest prefix segment */
@@ -1115,7 +1116,7 @@ static INLINE bool SetSegPrefix(uint8 opcode)
 
 /* We put CHK_ICOUNT *after* the first iteration has completed, to match real behavior. */
 /* Takes back what it costs to start over, which only an interrupt does. */
-#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; CLK(-REP_START); break; }
+#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc = start; CLK(-REP_START); break; }
 
 #define REP_STRING(func, cycles) \
    CLK(REP_START); \
@@ -1127,8 +1128,9 @@ static INLINE bool SetSegPrefix(uint8 opcode)
    CLK(REP_START); \
    if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CLK(cycles); CHK_ICOUNT(I.regs.w[CW] && ZF == rep_zf); } while(I.regs.w[CW] > 0 && ZF == rep_zf)
 
-/* Returns false, with nothing executed, if opcode is not a string instruction. */
-static bool DoRepString(uint8 opcode, int rep_zf)
+/* start is where the first prefix is. Returns false, with nothing executed, if
+ * opcode is not a string instruction. */
+static bool DoRepString(uint8 opcode, int rep_zf, uint16 start)
 {
    switch(opcode)
    {
@@ -1156,27 +1158,24 @@ static bool DoRepString(uint8 opcode, int rep_zf)
 static int DecodePrefixes(uint8 opcode)
 {
    unsigned run;
+   uint16 start = I.pc - 1;
+   int rep_zf   = -1; /* Without REPNE or REPE */
 
+   /* The last one of each kind counts */
    for(run = 1; ; run++)
    {
       if(opcode == 0xf2 || opcode == 0xf3)
-      {
-         int rep_zf = (opcode == 0xf3);
-
-         opcode = FETCHOP;
-         if(SetSegPrefix(opcode))
-            opcode = FETCHOP;
-         if(DoRepString(opcode, rep_zf))
-            return -1;
-      }
+         rep_zf = (opcode == 0xf3);
       else
-      {
          SetSegPrefix(opcode);
-         opcode = FETCHOP;
-      }
+      opcode = FETCHOP;
 
       if(!IsPrefix(opcode))
+      {
+         if(rep_zf >= 0 && DoRepString(opcode, rep_zf, start))
+            return -1;
          return opcode;
+      }
 
       if(run == PREFIX_RUN_MAX)
       {
@@ -1237,7 +1236,8 @@ next:
             nec_interrupt(1);
             Attention = 0;
          }
-         WSwan_InterruptCheck();
+         if(!(Attention & ATTENTION_NO_IRQ))
+            WSwan_InterruptCheck();
       }
 
       Attention = (Attention & ATTENTION_TRAP)
@@ -1868,7 +1868,8 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
     * that have a fixed value */
    PSW = (CompressFlags() & ~0x102a) | (MulOver8 << 3) | (MulOver16 << 5)
       | ((Attention & ATTENTION_NO_POLL) ? 0 : 0x0002)
-      | ((Attention & ATTENTION_ARMED) ? 0 : 0x1000);
+      | ((Attention & ATTENTION_ARMED) ? 0 : 0x1000)
+      | ((Attention & ATTENTION_NO_IRQ) ? 0 : 0x2000);
 
    ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false);
 
@@ -1886,7 +1887,8 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
       MulOver16 = (PSW >> 5) & 1;
       Attention = (I.TF ? ATTENTION_TRAP : 0)
          | ((PSW & 0x0002) ? 0 : ATTENTION_NO_POLL)
-         | ((PSW & 0x1000) ? 0 : ATTENTION_ARMED);
+         | ((PSW & 0x1000) ? 0 : ATTENTION_ARMED)
+         | ((PSW & 0x2000) ? 0 : ATTENTION_NO_IRQ);
    }
 
    return 1;
