@@ -810,6 +810,90 @@ static void test_link(void)
    stop_linked();
 }
 
+/* An idle cartridge with 8KB of SRAM */
+static void make_sram_rom(int checksum)
+{
+   emit(begin_program(), "\xEB\xFE", 2);
+   rom[ROM_SIZE - 10] = 0x01;
+   rom[ROM_SIZE - 8]  = 0x29;
+   rom[ROM_SIZE - 5]  = 0x01;
+   rom[ROM_SIZE - 2]  = (unsigned char)checksum;
+   rom[ROM_SIZE - 1]  = (unsigned char)(checksum >> 8);
+}
+
+static int sram_seeded(void)
+{
+   const unsigned char *sram = (const unsigned char*)
+      retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   return !memcmp(sram + 0x3C, "\xB0\x09\xC0\x0A", 4)
+         && is_filled(sram, 0x3C, 0) && is_filled(sram + 0x40, 0x2000 - 0x40, 0);
+}
+
+static int sram_blank(void)
+{
+   return is_filled((const unsigned char*)
+         retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), 0x2000, 0);
+}
+
+static void test_sram_seed(void)
+{
+   unsigned char *sram, *blank, *seeded;
+   size_t size;
+
+   make_sram_rom(0xFD2E);
+   start_linked(1);
+   check(sram_blank(), "SRAM is not written before the save is in");
+   /* The frontend copies the save file in here */
+   memset(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM), 0, 0x2000);
+   run(1);
+   check(sram_seeded(), "blank battle pointers are filled in");
+   sram = (unsigned char*)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   memset(sram, 0, 0x2000);
+   run(2);
+   check(sram_blank(), "battle pointers are filled in only once");
+   size   = retro_serialize_size();
+   blank  = (unsigned char*)malloc(size);
+   seeded = (unsigned char*)malloc(size);
+   retro_serialize(blank, size);
+   stop_linked();
+
+   start_linked(1);
+   sram       = (unsigned char*)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   sram[0x3E] = 0x12;
+   run(1);
+   check(sram[0x3C] == 0 && sram[0x3D] == 0 && sram[0x3E] == 0x12 && sram[0x3F] == 0,
+         "battle pointers of a used save are kept");
+   stop_linked();
+
+   start_linked(1);
+   retro_unserialize(blank, size);
+   run(1);
+   check(sram_blank(), "a loaded state is left as it is");
+   stop_linked();
+
+   start_linked(1);
+   retro_serialize(seeded, size);
+   stop_linked();
+   start_linked(1);
+   retro_unserialize(seeded, size);
+   run(1);
+   check(sram_seeded(), "a state from before the first frame has them");
+   stop_linked();
+   free(blank);
+   free(seeded);
+
+   start();
+   run(1);
+   check(sram_blank(), "SRAM is left alone without a link");
+   stop();
+
+   make_sram_rom(0xFD2F);
+   start_linked(1);
+   run(1);
+   check(sram_blank(), "SRAM of other cartridges is left alone");
+   stop_linked();
+}
+
 int main(void)
 {
    make_rom(0);
@@ -821,6 +905,7 @@ int main(void)
    test_rom_image();
    test_cheats();
    test_link();
+   test_sram_seed();
    printf("%d failure(s)\n", failures);
    return failures != 0;
 }

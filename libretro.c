@@ -358,6 +358,10 @@ static void Reset(void)
 
 static uint32 SRAMSize;
 
+/* Set from loading a game until its SRAM is first used, if it is the
+ * cartridge that sram_seed_apply() is for */
+static bool sram_seed_pending = false;
+
 /* ROM image made by the loader; NULL while the frontend's is borrowed */
 static uint8 *rom_buf = NULL;
 
@@ -408,6 +412,26 @@ static void cheats_apply(void)
       else if (wsRAM[addr] != cheats[i].val)
          WSwan_writemem20(addr, cheats[i].val); /* Keeps the decoded tiles and palettes current */
    }
+}
+
+/* One cartridge follows two pointers kept in SRAM at the start of a link
+ * battle, but only writes them during a battle. On a save that has seen none
+ * they are zero, and the battle hangs. This gives it the values it stores
+ * there itself, as found by RetroXR's fork of this core.
+ *
+ * It has to wait for the frontend to copy the save file in, which happens
+ * after retro_load_game(). A loaded state is left as it is. */
+static void sram_seed_apply(void)
+{
+   sram_seed_pending = false;
+
+   if (wsSRAM[0x3C] | wsSRAM[0x3D] | wsSRAM[0x3E] | wsSRAM[0x3F])
+      return;
+
+   wsSRAM[0x3C] = 0xB0; /* 09B0 */
+   wsSRAM[0x3D] = 0x09;
+   wsSRAM[0x3E] = 0xC0; /* 0AC0 */
+   wsSRAM[0x3F] = 0x0A;
 }
 
 static uint8 *chee = NULL;
@@ -740,6 +764,10 @@ static bool Load(const uint8_t *data, size_t size, bool persistent)
       case 0x20: eeprom_size = 2 *1024; break;
       case 0x50: eeprom_size = 1024; break;
    }
+
+   sram_seed_pending = SRAMSize && !wswan_is_ww
+         && header[0] == 0x01 && header[2] == 0x29
+         && (header[8] | (header[9] << 8)) == 0xfd2e;
 
    if(patch_entry && rom_size > 0xfffec)
    {
@@ -1312,6 +1340,8 @@ bool retro_load_game(const struct retro_game_info *info)
    frame_buf_size  = FB_WIDTH * FB_HEIGHT * sizeof(uint32_t);
    if (Comm_LinkAttach(environ_cb))
       frame_buf_size *= 2;
+   else
+      sram_seed_pending = false;
    frame_buf_index = 0;
 
 #if defined(_3DS)
@@ -1441,6 +1471,9 @@ void retro_run(void)
    bool updated   = false;
    int skip_frame = 0;
    int update_sample_rate;
+
+   if (sram_seed_pending)
+      sram_seed_apply();
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
       check_variables(false);
@@ -1685,6 +1718,10 @@ bool retro_serialize(void *data, size_t size)
 {
    StateMem st;
 
+   /* A state from before the first frame has to lead to the same one */
+   if (sram_seed_pending)
+      sram_seed_apply();
+
    st.data     = (uint8_t*)data;
    st.loc      = 0;
    st.len      = 0;
@@ -1703,6 +1740,8 @@ bool retro_serialize(void *data, size_t size)
 bool retro_unserialize(const void *data, size_t size)
 {
    StateMem st;
+
+   sram_seed_pending = false;
 
    st.data     = (uint8_t*)data;
    st.loc      = 0;
