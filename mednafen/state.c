@@ -20,7 +20,6 @@
 
 #include <boolean.h>
 #include <retro_inline.h>
-#include <compat/msvc.h>
 
 #include "state.h"
 
