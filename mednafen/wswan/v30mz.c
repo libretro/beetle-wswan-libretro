@@ -1265,7 +1265,8 @@ dispatch:
             I.regs.w[BP]=I.regs.w[SP];
             I.regs.w[SP] -= nb;
             for (i=1;i<level;i++) {
-               PUSH(GetMemW(SS,I.regs.w[BP]-i*2));
+               uint32 tmp = GetMemW(SS,I.regs.w[BP]-i*2);
+               PUSH(tmp);
                CLK(4);
             }
             if (level) PUSH(I.regs.w[BP]);

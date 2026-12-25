@@ -95,6 +95,7 @@ int main(void)
    static const uint8 many_es_mov[] = { 0x2e, 0x36, 0xf0, 0x26, 0xa0, 0x34, 0x12, 0xa0, 0x34, 0x12 };
    static const uint8 rep_es[]      = { 0xf3, 0x26, 0xa4 };
    static const uint8 es_rep[]      = { 0x26, 0xf3, 0xa4 };
+   static const uint8 enter[]       = { 0xc8, 0xff, 0xff, 0x02 };
    static const uint8 undefined[][2] = {
       { 0xf6, 0xc8 }, { 0xf7, 0xc8 }, { 0xfe, 0xd0 }, { 0xfe, 0xd8 },
       { 0xfe, 0xe0 }, { 0xfe, 0xe8 }, { 0xfe, 0xf0 }, { 0xfe, 0xf8 },
@@ -128,6 +129,14 @@ int main(void)
          "last of several overrides wins");
    v30mz_execute(1 - v30mz_ICount);
    check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xCD, "override ends with its instruction");
+
+   /* A frame size of -1 copies a word to the address after it */
+   setup(enter, sizeof(enter));
+   ram[0x30FFC] = 0x34;
+   ram[0x30FFD] = 0x12;
+   v30mz_execute(1);
+   check(ram[0x30FFD] == 0x34 && ram[0x30FFE] == 0x12,
+         "ENTER reads a frame pointer before writing it");
 
    for (k = 0; k < 2; k++)
    {
