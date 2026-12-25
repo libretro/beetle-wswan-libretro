@@ -162,9 +162,8 @@ static void DecodeTile(uint32 tile)
    TileValid[tile] = true;
 }
 
-/* Returns the eight pixels of a tile row, valid until the tile, its line
- * or the video mode changes */
-static INLINE const uint8 *wsGetTile(uint32 number, uint32 line, int flipv, int fliph, int bank)
+/* Returns the eight pixels of a tile row */
+static INLINE uint64 wsGetTile(uint32 number, uint32 line, int flipv, int fliph, int bank)
 {
    /* The second bank does not exist in mono mode */
    if(bank && wsVMode)
@@ -176,7 +175,7 @@ static INLINE const uint8 *wsGetTile(uint32 number, uint32 line, int flipv, int 
    if(flipv)
       line = 7 - line;
 
-   return (const uint8*)&TileCache[fliph != 0][(number << 3) + line];
+   return TileCache[fliph != 0][(number << 3) + line];
 }
 
 void WSwan_GfxWSCPaletteRAMWrite(uint32 ws_offset)
@@ -290,100 +289,96 @@ uint8 WSwan_GfxRead(uint32 A)
    return 0;
 }
 
-/* A composited pixel holds its color index, plus the palette number in
- * bits 4-7 in color modes, and whether it belongs to the foreground. */
-#define PIXEL_FG 0x100
+/* A line is composited eight pixels at a time, in the byte lanes of a uint64.
+ * A pixel is its color index, plus the palette number in bits 4-7 in color
+ * modes. Masks have all bits of a selected pixel's lane set. */
+#define LANES(byte) ((uint64)(byte) * (((uint64)0x01010101 << 32) | 0x01010101))
 
 /* Pixels start 7 into the line so that tiles can overlap its edges */
 #define LINE_START 7
 #define LINE_SIZE  256
 
-/* Outputs the four colors of a mono palette */
-static INLINE void MonoColors(uint16 *colors, uint32 palette, uint16 flags)
+/* Selects the pixels that are not color 0 */
+static INLINE uint64 OpaqueMask(uint64 tile)
 {
-   unsigned i;
-   for(i = 0; i < 4; i++)
-      colors[i] = wsColors[wsMonoPal[palette][i]] | flags;
+   uint64 high = (tile + LANES(0x7F)) & LANES(0x80);
+   return high | (high - (high >> 7));
 }
 
-/* Marks the pixels where a layer with a window is drawn */
+/* Applies a palette to the pixels of a tile */
+static INLINE uint64 TilePixels(uint64 tile, uint32 palette)
+{
+   const uint32 *entry;
+   uint64 low, high;
+
+   if(wsVMode)
+      return tile | LANES(palette << 4);
+
+   entry = wsMonoPal[palette];
+   low   = OpaqueMask(tile & LANES(1));
+   high  = OpaqueMask(tile & LANES(2));
+
+   return (((LANES(wsColors[entry[0]]) & ~low) | (LANES(wsColors[entry[1]]) & low)) & ~high)
+        | (((LANES(wsColors[entry[2]]) & ~low) | (LANES(wsColors[entry[3]]) & low)) &  high);
+}
+
+/* Color 0 is only solid in the first half of the 2bpp palettes */
+#define SOLID(palette) (!(wsVMode & 2) && !((palette) & 4))
+
+/* Selects the pixels where a layer with a window is drawn */
 static void MakeWindow(uint8 *window, int x0, int x1, bool in_y, bool outside)
 {
-   int x;
+   memset(window, outside ? 0xFF : 0, LINE_SIZE);
 
-   if(!in_y)
-      x1 = -1;
-   else if(x1 > 223)
+   if(x1 > 223)
       x1 = 223;
-
-   memset(window, outside, LINE_SIZE);
-   for(x = x0; x <= x1; x++)
-      window[LINE_START + x] = !outside;
+   if(in_y && x0 <= x1)
+      memset(window + LINE_START + x0, outside ? 0 : 0xFF, x1 - x0 + 1);
 }
 
-static void DrawLayer(uint16 *out, uint32 map, uint32 xscroll, uint32 yscroll,
-      uint16 flags, const uint8 *window)
+/* window and drawn may be NULL. The latter receives the mask of the pixels
+ * that were drawn. */
+static void DrawLayer(uint8 *out, uint32 map, uint32 xscroll, uint32 yscroll,
+      const uint8 *window, uint8 *drawn)
 {
-   unsigned t, x;
-   uint32 y        = (wsLine + yscroll) & 0xFF;
+   unsigned x;
+   uint32 y             = (wsLine + yscroll) & 0xFF;
    const uint8 *row_map = &wsRAM[(map << 11) + ((y >> 3) << 6)];
-   uint32 column   = xscroll >> 3;
+   uint32 column        = xscroll >> 3;
+   unsigned start       = LINE_START - (xscroll & 7);
 
-   out += LINE_START - (xscroll & 7);
-   if(window)
-      window += LINE_START - (xscroll & 7);
-
-   for(t = 0; t < 29; t++)
+   for(x = start; x < start + 29 * 8; x += 8)
    {
-      uint32 entry      = row_map[column << 1] | (row_map[(column << 1) + 1] << 8);
-      uint32 palette    = (entry >> 9) & 15;
-      const uint8 *tile = wsGetTile(entry & 0x1FF, y & 7, entry & 0x8000,
+      uint32 entry   = row_map[column << 1] | (row_map[(column << 1) + 1] << 8);
+      uint32 palette = (entry >> 9) & 15;
+      uint64 tile    = wsGetTile(entry & 0x1FF, y & 7, entry & 0x8000,
             entry & 0x4000, entry & 0x2000);
-      /* Color 0 is only solid in the first half of the 2bpp palettes */
-      bool solid        = !(wsVMode & 2) && !(palette & 4);
+      uint64 mask    = SOLID(palette) ? ~(uint64)0 : OpaqueMask(tile);
+      uint64 pixels;
 
-      if(wsVMode)
-      {
-         uint16 base = (palette << 4) | flags;
-
-         if(window)
-         {
-            for(x = 0; x < 8; x++)
-               if((tile[x] || solid) && window[x])
-                  out[x] = base | tile[x];
-         }
-         else if(solid)
-         {
-            for(x = 0; x < 8; x++)
-               out[x] = base | tile[x];
-         }
-         else
-         {
-            for(x = 0; x < 8; x++)
-               if(tile[x])
-                  out[x] = base | tile[x];
-         }
-      }
-      else
-      {
-         uint16 colors[4];
-         MonoColors(colors, palette, flags);
-
-         for(x = 0; x < 8; x++)
-            if((tile[x] || solid) && (!window || window[x]))
-               out[x] = colors[tile[x]];
-      }
-
-      out   += 8;
       if(window)
-         window += 8;
+      {
+         memcpy(&pixels, window + x, 8);
+         mask &= pixels;
+      }
+
+      if(mask)
+      {
+         memcpy(&pixels, out + x, 8);
+         pixels = (pixels & ~mask) | (TilePixels(tile, palette) & mask);
+         memcpy(out + x, &pixels, 8);
+
+         if(drawn)
+            memcpy(drawn + x, &mask, 8);
+      }
+
       column = (column + 1) & 31;
    }
 }
 
-static void DrawSprites(uint16 *line)
+static void DrawSprites(uint8 *line, const uint8 *foreground)
 {
-   int h, x;
+   int h;
    bool windowed = (DispControl & 0x08) != 0;
    uint8 window[LINE_SIZE];
 
@@ -398,11 +393,7 @@ static void DrawSprites(uint16 *line)
       int ys              = sprite[2];
       int xs              = sprite[3];
       uint32 palette      = 8 + ((attr >> 1) & 7);
-      bool solid          = !(wsVMode & 2) && !(palette & 4);
-      bool over_fg        = (attr & 0x20) != 0;
-      bool outside        = (attr & 0x10) != 0;
-      const uint8 *tile;
-      uint16 *out;
+      uint64 tile, mask, pixels;
 
       if(ys > 150)
          ys = (int8)ys;
@@ -414,48 +405,43 @@ static void DrawSprites(uint16 *line)
       if(ys < 0 || ys >= 8 || xs >= 224)
          continue;
 
-      tile = wsGetTile(sprite[0] | ((attr & 1) << 8), ys, attr & 0x80, attr & 0x40, 0);
       xs  += LINE_START;
-      out  = line + xs;
+      tile = wsGetTile(sprite[0] | ((attr & 1) << 8), ys, attr & 0x80, attr & 0x40, 0);
+      mask = SOLID(palette) ? ~(uint64)0 : OpaqueMask(tile);
 
-      if(wsVMode)
+      if(!(attr & 0x20)) /* behind the foreground */
       {
-         uint16 base = palette << 4;
-
-         for(x = 0; x < 8; x++)
-            if((tile[x] || solid)
-                  && (over_fg || !(out[x] & PIXEL_FG))
-                  && (!windowed || window[xs + x] != outside))
-               out[x] = base | tile[x] | (out[x] & PIXEL_FG);
+         memcpy(&pixels, foreground + xs, 8);
+         mask &= ~pixels;
       }
-      else
+
+      if(windowed)
       {
-         uint16 colors[4];
-         MonoColors(colors, palette, 0);
-
-         for(x = 0; x < 8; x++)
-            if((tile[x] || solid)
-                  && (over_fg || !(out[x] & PIXEL_FG))
-                  && (!windowed || window[xs + x] != outside))
-               out[x] = colors[tile[x]] | (out[x] & PIXEL_FG);
+         memcpy(&pixels, window + xs, 8);
+         mask &= (attr & 0x10) ? ~pixels : pixels;
       }
+
+      memcpy(&pixels, line + xs, 8);
+      pixels = (pixels & ~mask) | (TilePixels(tile, palette) & mask);
+      memcpy(line + xs, &pixels, 8);
    }
 }
 
 static void wsScanline(uint16 *target, int step, int depth)
 {
-   uint16 line[LINE_SIZE];
-   const uint16 *in     = line + LINE_START;
+   uint8 line[LINE_SIZE];
+   uint8 foreground[LINE_SIZE];
+   const uint8 *in      = line + LINE_START;
    const uint32 *colors = wsVMode ? ColorMapC : ColorMapG;
-   uint32 mask          = wsVMode ? 0xFF : 0xF;
-   uint16 backdrop      = wsVMode ? BGColor : (wsColors[BGColor & 0x7] & 0xF);
+   bool sprites         = (DispControl & 0x04) != 0;
    unsigned x;
 
-   for(x = 0; x < LINE_SIZE; x++)
-      line[x] = backdrop;
+   memset(line, wsVMode ? BGColor : (wsColors[BGColor & 0x7] & 0xF), sizeof(line));
+   if(sprites)
+      memset(foreground, 0, sizeof(foreground));
 
    if(DispControl & 0x01)
-      DrawLayer(line, FGBGLoc & 0xF, BGXScroll, BGYScroll, 0, NULL);
+      DrawLayer(line, FGBGLoc & 0xF, BGXScroll, BGYScroll, NULL, NULL);
 
    /* Bits 4 and 5 select no window (0), drawing inside it (2) or outside of
     * it (3). Nothing is drawn with 1. */
@@ -468,24 +454,34 @@ static void wsScanline(uint16 *target, int step, int depth)
          MakeWindow(window, FGx0, FGx1,
                wsLine >= FGy0 && wsLine <= FGy1, (DispControl & 0x10) != 0);
 
-      DrawLayer(line, FGBGLoc >> 4, FGXScroll, FGYScroll, PIXEL_FG,
-            windowed ? window : NULL);
+      DrawLayer(line, FGBGLoc >> 4, FGXScroll, FGYScroll,
+            windowed ? window : NULL, sprites ? foreground : NULL);
    }
 
-   if(DispControl & 0x04)
-      DrawSprites(line);
+   if(sprites)
+      DrawSprites(line, foreground);
 
    if(depth == 24)
    {
       uint32 *target32 = (uint32*)target;
 
-      for(x = 0; x < 224; x++, target32 += step)
-         *target32 = colors[in[x] & mask];
+      for(x = 0; x < 224; x += 4, target32 += step * 4)
+      {
+         target32[0]        = colors[in[x]];
+         target32[step]     = colors[in[x + 1]];
+         target32[step * 2] = colors[in[x + 2]];
+         target32[step * 3] = colors[in[x + 3]];
+      }
    }
    else
    {
-      for(x = 0; x < 224; x++, target += step)
-         *target = colors[in[x] & mask];
+      for(x = 0; x < 224; x += 4, target += step * 4)
+      {
+         target[0]        = colors[in[x]];
+         target[step]     = colors[in[x + 1]];
+         target[step * 2] = colors[in[x + 2]];
+         target[step * 3] = colors[in[x + 3]];
+      }
    }
 }
 
