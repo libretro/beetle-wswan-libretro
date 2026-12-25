@@ -44,6 +44,12 @@ static uint8 NextLine;               /*first line of this frame not yet drawn*/
 static uint8 SpriteTable[2][0x80][4];
 static uint32 SpriteCountCache[2];
 static bool FrameWhichActive;
+
+/* The active sprites that touch each line, in drawing order. Built when the
+ * first line that shows sprites is drawn. */
+static uint8 LineSprites[144][0x80];
+static uint8 LineSpriteCount[144];
+static bool LineSpritesValid;
 static uint8 DispControl;
 static uint8 BGColor;
 static uint8 LineCompare;
@@ -376,9 +382,35 @@ static void DrawLayer(uint8 *out, uint32 map, uint32 xscroll, uint32 yscroll,
    }
 }
 
+static void FindLineSprites(void)
+{
+   int h, y;
+
+   memset(LineSpriteCount, 0, sizeof(LineSpriteCount));
+
+   for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
+   {
+      const uint8 *sprite = SpriteTable[FrameWhichActive][h];
+      int ys              = sprite[2];
+      int end;
+
+      if(sprite[3] >= 224 && sprite[3] < 249)
+         continue;
+
+      if(ys > 150)
+         ys = (int8)ys;
+      end = (ys + 8 < 144) ? ys + 8 : 144;
+
+      for(y = (ys > 0) ? ys : 0; y < end; y++)
+         LineSprites[y][LineSpriteCount[y]++] = h;
+   }
+
+   LineSpritesValid = true;
+}
+
 static void DrawSprites(uint8 *line, const uint8 *foreground)
 {
-   int h;
+   unsigned i;
    bool windowed = (DispControl & 0x08) != 0;
    uint8 window[LINE_SIZE];
 
@@ -386,9 +418,9 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
       MakeWindow(window, SPRx0, SPRx1,
             wsLine >= SPRy0 && wsLine <= SPRy1, false);
 
-   for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
+   for(i = 0; i < LineSpriteCount[wsLine]; i++)
    {
-      const uint8 *sprite = SpriteTable[FrameWhichActive][h];
+      const uint8 *sprite = SpriteTable[FrameWhichActive][LineSprites[wsLine][i]];
       uint32 attr         = sprite[1];
       int ys              = sprite[2];
       int xs              = sprite[3];
@@ -401,9 +433,6 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
 
       if(xs >= 249)
          xs -= 256;
-
-      if(ys < 0 || ys >= 8 || xs >= 224)
-         continue;
 
       xs  += LINE_START;
       tile = wsGetTile(sprite[0] | ((attr & 1) << 8), ys, attr & 0x80, attr & 0x40, 0);
@@ -435,6 +464,13 @@ static void wsScanline(uint16 *target, int step, int depth)
    const uint32 *colors = wsVMode ? ColorMapC : ColorMapG;
    bool sprites         = (DispControl & 0x04) != 0;
    unsigned x;
+
+   if(sprites)
+   {
+      if(!LineSpritesValid)
+         FindLineSprites();
+      sprites = LineSpriteCount[wsLine] != 0;
+   }
 
    memset(line, wsVMode ? BGColor : (wsColors[BGColor & 0x7] & 0xF), sizeof(line));
    if(sprites)
@@ -544,6 +580,7 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    else if(wsLine == 144)
    {
       FrameWhichActive = !FrameWhichActive;
+      LineSpritesValid = false;
       NextLine = 0;
       ret = true;
       WSwan_Interrupt(WSINT_VBLANK);
@@ -666,6 +703,7 @@ void WSwan_GfxReset(void)
    memset(SpriteTable, 0, sizeof(SpriteTable));
    SpriteCountCache[0] = SpriteCountCache[1] = 0;
    FrameWhichActive = false;
+   LineSpritesValid = false;
    DispControl = 0;
    BGColor = 0;
    LineCompare = 0xBB;
@@ -753,6 +791,9 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
       SFVAR(VideoMode),
       SFEND
    };
+
+   if(load)
+      LineSpritesValid = false;
 
    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "GFX", false))
       return(0);
