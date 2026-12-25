@@ -39,7 +39,8 @@ const uint8 *wsCartROM;
 static uint32 sram_size;
 uint32 eeprom_size;
 
-static uint8 ButtonWhich, ButtonReadLatch;
+static uint8 ButtonWhich;
+static uint8 ButtonReadLatch;  /* Keys of the selected groups at the last vblank */
 
 static uint32 DMASource;
 static uint16 DMADest;
@@ -245,6 +246,32 @@ uint8 WSwan_readmem20_WW(uint32 A)
    return ReadMemCore(A, true);
 }
 
+/* The keys of the groups that are selected */
+static uint8 ReadKeys(void)
+{
+   uint8 ret = 0;
+
+   if(ButtonWhich & 0x4) /*buttons*/
+      ret |= ((WSButtonStatus >> 8) << 1) & 0xF;
+
+   if(ButtonWhich & 0x2) /* H/X cursors */
+      ret |= WSButtonStatus & 0xF;
+
+   if(ButtonWhich & 0x1) /* V/Y cursors */
+      ret |= (WSButtonStatus >> 4) & 0xF;
+
+   return ret;
+}
+
+void WSwan_PollKeys(void)
+{
+   uint8 keys = ReadKeys();
+
+   if(keys & ~ButtonReadLatch)
+      WSwan_Interrupt(WSINT_KEY_PRESS);
+   ButtonReadLatch = keys;
+}
+
 static void ws_CheckDMA(void)
 {
    if(DMAControl & 0x80)
@@ -348,6 +375,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
 
       case 0xB0:
       case 0xB2:
+      case 0xB4:
       case 0xB6: return(WSwan_InterruptRead(number));
 
       case 0xC0: return(BankSelector[0] | 0x20);
@@ -365,11 +393,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
 
       case 0xB1:
       case 0xb3: return(Comm_Read(number));
-      case 0xb5: 
-                 {
-                    uint8 ret = (ButtonWhich << 4) | ButtonReadLatch;
-                    return(ret);
-                 }
+      case 0xb5: return((ButtonWhich << 4) | ReadKeys());
    }
 
    if(ww && number == 0xCE)
@@ -437,18 +461,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
       case 0xB1:
       case 0xB3: Comm_Write(IOPort, V); break;
 
-      case 0xb5: ButtonWhich = V >> 4;
-                 ButtonReadLatch = 0;
-
-                 if(ButtonWhich & 0x4) /*buttons*/
-                    ButtonReadLatch |= ((WSButtonStatus >> 8) << 1) & 0xF;
-
-                 if(ButtonWhich & 0x2) /* H/X cursors */
-                    ButtonReadLatch |= WSButtonStatus & 0xF;
-
-                 if(ButtonWhich & 0x1) /* V/Y cursors */
-                    ButtonReadLatch |= (WSButtonStatus >> 4) & 0xF;
-                 break;
+      case 0xb5: ButtonWhich = (V >> 4) & 0x7; break;
 
       case 0xC0: BankSelector[0] = V & 0xF; UpdateReadMap(); break;
       case 0xC1: BankSelector[1] = V; UpdateReadMap(); break;
@@ -604,6 +617,8 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
        * core. The port write handlers already enforce these masks;
        * apply the same invariants here. (Upstream 0.9.39.2.) */
       UpdateReadMap();
+
+      ButtonWhich &= 0x7;
 
       if(WW_FWSM > WW_FWSM_FPR0)
          WW_FWSM = WW_FWSM_READ;

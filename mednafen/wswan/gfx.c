@@ -233,10 +233,23 @@ void WSwan_GfxWrite(uint32 A, uint8 V)
       case 0x60: VideoMode = V; wsSetVideo(V>>5, false);  break;
 
       case 0xa2: BTimerControl = V;  break;
-      case 0xa4: HBTimerPeriod &= 0xFF00; HBTimerPeriod |= (V << 0); break;
-      case 0xa5: HBTimerPeriod &= 0x00FF; HBTimerPeriod |= (V << 8); HBCounter = HBTimerPeriod; break;
-      case 0xa6: VBTimerPeriod &= 0xFF00; VBTimerPeriod |= (V << 0); break;
-      case 0xa7: VBTimerPeriod &= 0x00FF; VBTimerPeriod |= (V << 8); VBCounter = VBTimerPeriod; break;
+      /* Each half goes to the counter as well */
+      case 0xa4:
+         HBTimerPeriod = (HBTimerPeriod & 0xFF00) | V;
+         HBCounter     = (HBCounter & 0xFF00) | V;
+         break;
+      case 0xa5:
+         HBTimerPeriod = (HBTimerPeriod & 0x00FF) | (V << 8);
+         HBCounter     = (HBCounter & 0x00FF) | (V << 8);
+         break;
+      case 0xa6:
+         VBTimerPeriod = (VBTimerPeriod & 0xFF00) | V;
+         VBCounter     = (VBCounter & 0xFF00) | V;
+         break;
+      case 0xa7:
+         VBTimerPeriod = (VBTimerPeriod & 0x00FF) | (V << 8);
+         VBCounter     = (VBCounter & 0x00FF) | (V << 8);
+         break;
    }
 }
 
@@ -554,6 +567,22 @@ void wsRedrawFrame(void)
    NextLine = 0;
 }
 
+/* Counts down and returns whether it reached 0. control has bit 0 set to keep
+ * the count, without which a timer at 1 fires every time, and bit 1 to start
+ * over. */
+static bool TimerStep(uint16 *counter, uint16 timer_period, uint8 timer_control)
+{
+   uint16 next = *counter - 1;
+
+   if(!*counter)
+      return false;
+
+   if(timer_control & 0x01)
+      *counter = (!next && (timer_control & 0x02)) ? timer_period : next;
+
+   return !next;
+}
+
 bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 {
    bool ret = false;
@@ -583,31 +612,6 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
       LineSpritesValid = false;
       NextLine = 0;
       ret = true;
-      WSwan_Interrupt(WSINT_VBLANK);
-
-      if(VBCounter && (BTimerControl & 0x04))
-      {
-         VBCounter--;
-         if(!VBCounter)
-         {
-            if(BTimerControl & 0x08) /* loop */
-               VBCounter = VBTimerPeriod;
-            WSwan_Interrupt(WSINT_VBLANK_TIMER);
-         }
-      }
-   }
-
-
-   if(HBCounter && (BTimerControl & 0x01))
-   {
-      HBCounter--;
-      if(!HBCounter)
-      {
-         /* Loop mode? */
-         if(BTimerControl & 0x02)
-            HBCounter = HBTimerPeriod;
-         WSwan_Interrupt(WSINT_HBLANK_TIMER);
-      }
    }
 
    Comm_Execute(128);
@@ -621,6 +625,17 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    wsLine = (wsLine + 1) % (MAX(144, LCDVtotal) + 1);
    if(wsLine == LineCompare)
       WSwan_Interrupt(WSINT_LINE_HIT);
+
+   if(TimerStep(&HBCounter, HBTimerPeriod, BTimerControl))
+      WSwan_Interrupt(WSINT_HBLANK_TIMER);
+
+   if(wsLine == 144)
+   {
+      WSwan_Interrupt(WSINT_VBLANK);
+      if(TimerStep(&VBCounter, VBTimerPeriod, BTimerControl >> 2))
+         WSwan_Interrupt(WSINT_VBLANK_TIMER);
+      WSwan_PollKeys();
+   }
 
    Comm_Execute(32);
    WSwan_RTCClock(256);

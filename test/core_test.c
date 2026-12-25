@@ -49,6 +49,7 @@ typedef struct
 
 static link_t bus;
 static int offer_link;
+static int hold_a;
 static int lend;
 static int lend_rom;
 static struct retro_game_info_ext rom_ext;
@@ -258,8 +259,8 @@ static void audio_cb(int16_t left, int16_t right) { (void)left; (void)right; }
 static void input_poll_cb(void) { }
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-   (void)port; (void)device; (void)index; (void)id;
-   return 0;
+   (void)index;
+   return hold_a && !port && device == RETRO_DEVICE_JOYPAD && id == RETRO_DEVICE_ID_JOYPAD_A;
 }
 
 static unsigned emit(unsigned pos, const char *bytes, unsigned len)
@@ -756,8 +757,8 @@ static void test_link(void)
    check(bus.attached && av.timing.fps > 75.0, "linked consoles run at 75Hz");
    run(50);
    received = serial_received();
-   /* 50 * 40704 ticks at 3200 a byte */
-   check(received >= 630 && received <= 636, "9600 baud stream arrives whole and in order");
+   /* 50 * 40704 ticks at 3200 a byte and up to 128 until the port is polled */
+   check(received >= 610 && received <= 636, "9600 baud stream arrives whole and in order");
    check(bus.min_gap >= 3200, "9600 baud bytes are ten bits apart");
    check(!bus.breaches, "9600 baud keeps to the link contract");
    check(out.video_frames == 50, "one video frame per retro_run while linked");
@@ -894,6 +895,77 @@ static void test_sram_seed(void)
    stop_linked();
 }
 
+/* [addr] = in port */
+static unsigned emit_store(unsigned pos, int port, int addr)
+{
+   rom[pos++] = 0xE4;
+   rom[pos++] = (unsigned char)port;
+   rom[pos++] = 0xA2;
+   rom[pos++] = (unsigned char)addr;
+   rom[pos++] = (unsigned char)(addr >> 8);
+   return pos;
+}
+
+static unsigned emit_wait_line(unsigned pos, int line)
+{
+   pos        = emit(pos, "\xE4\x02\x3C", 3);
+   rom[pos++] = (unsigned char)line;
+   return emit(pos, "\x75\xFA", 2);
+}
+
+/* Runs the program that ends at pos and lends its RAM */
+static const unsigned char *run_program(unsigned pos, int frames)
+{
+   emit(pos, "\xEB\xFE", 2);
+   start();
+   run(frames);
+   return (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+}
+
+static void test_interrupts(void)
+{
+   const unsigned char *ram;
+   unsigned pos = begin_program();
+
+   pos = emit_out(pos, 0xB0, 0x0B);
+   pos = emit_wait_line(pos, 1);
+   pos = emit_out(pos, 0xB2, 0xC0); /* HBlank timer and VBlank */
+   pos = emit_out(pos, 0xA4, 0x02);
+   pos = emit_out(pos, 0xA5, 0x00);
+   pos = emit_out(pos, 0xA2, 0x01);
+   pos = emit_wait_line(pos, 100);
+   pos = emit_store(pos, 0xB4, 0x1000);
+   pos = emit_wait_line(pos, 150);
+   pos = emit_out(pos, 0xB2, 0x00);
+   pos = emit_store(pos, 0xB4, 0x1001);
+   pos = emit_store(pos, 0xB0, 0x1002);
+   pos = emit_out(pos, 0xB6, 0x80);
+   pos = emit_store(pos, 0xB4, 0x1003);
+   pos = emit_store(pos, 0xB0, 0x1004);
+   ram = run_program(pos, 5);
+   check(ram[0x1000] == 0x80, "HBlank timer raises its interrupt");
+   check(ram[0x1001] == 0xC0, "interrupts stay latched when disabled");
+   check(ram[0x1002] == 0x0F && ram[0x1004] == 0x0E, "highest interrupt goes first");
+   check(ram[0x1003] == 0x40, "interrupts are acknowledged one by one");
+   stop();
+
+   pos = begin_program();
+   pos = emit_out(pos, 0xB5, 0x40);
+   pos = emit_out(pos, 0xB2, 0x02);
+   /* [1000] = in B4; loop */
+   pos = emit_store(pos, 0xB4, 0x1000);
+   emit(pos, "\xEB\xF9", 2);
+   start();
+   run(3);
+   ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   check(!ram[0x1000], "no key interrupt without a key");
+   hold_a = 1;
+   run(3);
+   hold_a = 0;
+   check(ram[0x1000] == 0x02, "a key press raises its interrupt");
+   stop();
+}
+
 int main(void)
 {
    make_rom(0);
@@ -904,6 +976,7 @@ int main(void)
    test_eeprom();
    test_rom_image();
    test_cheats();
+   test_interrupts();
    test_link();
    test_sram_seed();
    printf("%d failure(s)\n", failures);

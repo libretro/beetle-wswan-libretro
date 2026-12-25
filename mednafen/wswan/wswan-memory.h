@@ -41,6 +41,9 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_CheckSoundDMA(void);
 
+/* Once a frame, raises the interrupt for keys that were pressed */
+void WSwan_PollKeys(void);
+
 /* Call when SampleRAMPos has changed */
 void WSwan_UpdateWriteMap(void);
 

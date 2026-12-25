@@ -3,6 +3,7 @@
 #include "v30mz.h"
 #include "../state.h"
 
+/* Latched until acknowledged, also if disabled meanwhile */
 static uint8 IStatus;
 static uint8 IEnable;
 static uint8 IVectorBase;
@@ -21,20 +22,20 @@ static void RecalcInterrupt(void)
 
    IStatus |= (IAsserted & LevelTriggeredMask) & IEnable;
 
-   WSwan_InterruptPending = false;
-   IOn_Which     = 0;
-   IVector_Cache = 0;
+   WSwan_InterruptPending = IStatus != 0;
+   IOn_Which              = 0;
 
-   for(i = 0; i < 8; i++)
+   /* The highest one goes first */
+   for(i = 7; i > 0; i--)
    {
-      if(IStatus & IEnable & (1 << i))
+      if(IStatus & (1 << i))
       {
-         WSwan_InterruptPending = true;
-         IOn_Which     = i;
-         IVector_Cache = (IVectorBase + i) * 4;
+         IOn_Which = i;
          break;
       }
    }
+
+   IVector_Cache = ((IVectorBase & 0xF8) | IOn_Which) * 4;
 }
 
 void WSwan_InterruptAssert(int which, bool asserted)
@@ -60,12 +61,11 @@ void WSwan_InterruptWrite(uint32 A, uint8 V)
    switch(A)
    {
       case 0xB0:
-         IVectorBase = V;
+         IVectorBase = V & 0xF8;
          RecalcInterrupt();
          break;
       case 0xB2:
          IEnable = V;
-         IStatus &= IEnable;
          RecalcInterrupt();
          break;
       case 0xB6:
@@ -80,11 +80,11 @@ uint8 WSwan_InterruptRead(uint32 A)
    switch(A)
    {
       case 0xB0:
-         return(IVectorBase);
+         return((IVectorBase & 0xF8) | IOn_Which);
       case 0xB2:
          return(IEnable);
-      case 0xB6:
-         return(1 << IOn_Which); /* return(IStatus); */
+      case 0xB4:
+         return(IStatus);
    }
 
    return 0;
