@@ -111,6 +111,16 @@ static void ResetDACLevels(void)
     last_val[ch][1] = right;	\
    }
 
+/* The step in progress began before, so what is left of it changes as well. A
+ * counter that is past the new end goes all the way around. */
+static void SetPeriod(unsigned ch, unsigned value)
+{
+   int32 elapsed = (2048 - period[ch]) - period_counter[ch];
+
+   period[ch]         = value & 0x7FF;
+   period_counter[ch] = (((2048 - period[ch]) - elapsed - 1) & 0x7FF) + 1;
+}
+
 void WSwan_SoundUpdate(void)
 {
    unsigned int ch;
@@ -138,6 +148,19 @@ void WSwan_SoundUpdate(void)
 
       if(voice)
       {
+         uint32 tmp_pt = 2048 - period[ch];
+
+         /* The waveform goes on unheard */
+         if((control & 0x02) && tmp_pt > 4)
+         {
+            period_counter[ch] -= run_time;
+            while(period_counter[ch] <= 0)
+            {
+               sample_pos[ch]      = (sample_pos[ch] + 1) & 0x1F;
+               period_counter[ch] += tmp_pt;
+            }
+         }
+
          MK_SAMPLE_CACHE_VOICE;
          SYNCSAMPLE(now);
       }
@@ -150,6 +173,7 @@ void WSwan_SoundUpdate(void)
          {
             uint32 tmp_pt      = 2048 - period[ch];
             int32 sub_run_time = tmp_run_time;
+            bool sweep         = false;
 
             if(sound_test & 0x02)
                sweep_8192_divider = 1;
@@ -164,7 +188,7 @@ void WSwan_SoundUpdate(void)
                if(sweep_counter <= 0)
                {
                   sweep_counter = sweep_step + 1;
-                  period[ch] = (period[ch] + (int8)sweep_value) & 0x7FF;
+                  sweep = true;
                }
             }
 
@@ -181,10 +205,12 @@ void WSwan_SoundUpdate(void)
                   period_counter[ch] += tmp_pt;
                }
             }
+            if(sweep)
+               SetPeriod(ch, period[ch] + (int8)sweep_value);
             tmp_run_time -= sub_run_time;
          }
       }
-      else if(ch == 3 && ((control & 0x80) || (noise_control & 0x10))) /* Noise */
+      else if(ch == 3 && (control & 0x80)) /* Noise */
       {
          uint32 tmp_pt = 2048 - period[ch];
 
@@ -195,18 +221,11 @@ void WSwan_SoundUpdate(void)
 
             sample_pos[ch] = (sample_pos[ch] + 1) & 0x1F;
 
-            /* The generator runs on its own; whether it is heard is separate */
+            /* Without, the output stays as it is */
             if(noise_control & 0x10)
                nreg = ((nreg << 1) | ((1 ^ (nreg >> 7) ^ (nreg >> stab[noise_control & 0x7])) & 1)) & 0x7FFF;
 
-            if(control & 0x80)
-            {
-               MK_SAMPLE_CACHE_NOISE;
-            }
-            else
-            {
-               MK_SAMPLE_CACHE;
-            }
+            MK_SAMPLE_CACHE_NOISE;
             SYNCSAMPLE(now + period_counter[ch]);
             period_counter[ch] += tmp_pt;
          }
@@ -243,6 +262,28 @@ void WSwan_SoundUpdate(void)
       last_hv_val[1] = right;
    }
    last_ts = now;
+}
+
+/* Volumes and the like do not wait for the next step */
+static void UpdateLevels(void)
+{
+   unsigned ch;
+
+   for(ch = 0; ch < 4; ch++)
+   {
+      if(!(control & (1 << ch)) || (ch == 1 && (control & 0x20)))
+         continue;
+
+      if(ch == 3 && (control & 0x80))
+      {
+         MK_SAMPLE_CACHE_NOISE;
+      }
+      else
+      {
+         MK_SAMPLE_CACHE;
+      }
+      SYNCSAMPLE(last_ts);
+   }
 }
 
 static void HyperVoiceWrite(unsigned side, uint8 V)
@@ -314,9 +355,9 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
       int ch = (A - 0x80) >> 1;
 
       if(A & 1)
-         period[ch] = (period[ch] & 0x00FF) | ((V & 0x07) << 8);
+         SetPeriod(ch, (period[ch] & 0x00FF) | ((V & 0x07) << 8));
       else
-         period[ch] = (period[ch] & 0x0700) | ((V & 0xFF) << 0);
+         SetPeriod(ch, (period[ch] & 0x0700) | V);
    }
    else if(A >= 0x88 && A <= 0x8B)
       volume[A - 0x88] = V;
@@ -336,18 +377,7 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
       noise_control = V & 0x17;
    }
    else if(A == 0x90)
-   {
-      int n;
-      for(n = 0; n < 4; n++)
-      {
-         if(!(control & (1 << n)) && (V & (1 << n)))
-         {
-            period_counter[n] = 1;
-            sample_pos[n] = 0x1F;
-         }
-      }
-      control = V & 0xEF;
-   }
+      control = V & 0xEF; /* Channels resume where they were stopped */
    else if(A == 0x91)
       output_control = V & 0xF;
    else if(A == 0x94)
@@ -377,6 +407,9 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
       case 0x69: HyperVoiceAlternate(V); break;
    }
    WSwan_SoundUpdate();
+
+   if((A >= 0x88 && A <= 0x8B) || (A >= 0x8E && A <= 0x90))
+      UpdateLevels();
 }
 
 uint8 WSwan_SoundRead(uint32 A)
@@ -407,6 +440,25 @@ uint8 WSwan_SoundRead(uint32 A)
       case 0x93: return((nreg >> 8) & 0xFF);
       case 0x94: return(voice_volume);
       case 0x95: return(sound_test);
+      /* What the channels add up to: right, left, and both */
+      case 0x96:
+      case 0x97:
+      case 0x98:
+      case 0x99:
+      case 0x9A:
+      case 0x9B:
+      {
+         unsigned ch, sum = 0;
+
+         for(ch = 0; ch < 4; ch++)
+         {
+            if(A >= 0x98)
+               sum += sample_cache[ch][0];
+            if(A < 0x98 || A >= 0x9A)
+               sum += sample_cache[ch][1];
+         }
+         return((sum >> ((A & 1) * 8)) & 0xFF);
+      }
       case 0x9E: return(master_volume);
       default:
          break;
@@ -610,7 +662,7 @@ void WSwan_SoundReset(void)
    WSwan_UpdateWriteMap();
 
    for(ch = 0; ch < 4; ch++)
-      period_counter[ch] = 1;
+      period_counter[ch] = 2048;
 
    memset(sample_pos, 0, sizeof(sample_pos));
    nreg = 0;

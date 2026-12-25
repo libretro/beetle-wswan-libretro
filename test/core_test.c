@@ -1154,6 +1154,36 @@ static void test_rtc(void)
    stop();
 }
 
+/* Reads back what is played */
+static void test_sound_output(void)
+{
+   const unsigned char *ram;
+   unsigned i;
+   unsigned pos = begin_program();
+
+   for (i = 0; i < 16; i++) /* 1000 + i: samples 2 and 5 */
+   {
+      pos        = emit(pos, "\xC6\x06", 2);
+      rom[pos++] = (unsigned char)i;
+      pos        = emit(pos, "\x10\x52", 2);
+   }
+   pos = emit_out(pos, 0x8F, 0x40);
+   pos = emit_out(pos, 0x88, 0x31);
+   pos = emit_out(pos, 0x90, 0x01);
+   pos = emit_store(pos, 0x96, 0x1100);
+   pos = emit_store(pos, 0x98, 0x1101);
+   pos = emit_store(pos, 0x9A, 0x1102);
+   pos = emit(pos, "\xE4\x98\x3C\x0F\x75\xFA", 6); /* until the next step */
+   pos = emit_out(pos, 0x90, 0x00);
+   pos = emit_store(pos, 0x98, 0x1103);
+   pos = emit_out(pos, 0x90, 0x01);
+   pos = emit_store(pos, 0x98, 0x1104);
+   ram = run_program(pos, 5);
+   check(ram[0x1100] == 2 && ram[0x1101] == 6 && ram[0x1102] == 8, "sound output can be read");
+   check(!ram[0x1103] && ram[0x1104] == 15, "a channel resumes where it stopped");
+   stop();
+}
+
 static void test_ports(void)
 {
    const unsigned char *ram;
@@ -1210,6 +1240,7 @@ int main(void)
    test_interrupts();
    test_ports();
    test_rtc();
+   test_sound_output();
    test_sweep();
    test_input_lag();
    test_linked_video();
