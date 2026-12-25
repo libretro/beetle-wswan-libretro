@@ -91,11 +91,14 @@ static void ResetDACLevels(void)
     sample_cache[ch][1] = (voice_volume & 1) ? sample : (voice_volume & 2) ? half : 0; \
    }
 
+/* Most steps through a waveform repeat the previous level */
 #define SYNCSAMPLE(wt)	\
    {	\
     int32 left = sample_cache[ch][0], right = sample_cache[ch][1];	\
-    Blip_Synth_offset(&WaveSynth, wt, left - last_val[ch][0], &sbuf[0]);	\
-    Blip_Synth_offset(&WaveSynth, wt, right - last_val[ch][1], &sbuf[1]);	\
+    if(left != last_val[ch][0])	\
+       Blip_Synth_offset(&WaveSynth, wt, left - last_val[ch][0], &sbuf[0]);	\
+    if(right != last_val[ch][1])	\
+       Blip_Synth_offset(&WaveSynth, wt, right - last_val[ch][1], &sbuf[1]);	\
     last_val[ch][0] = left;	\
     last_val[ch][1] = right;	\
    }
@@ -359,15 +362,6 @@ void WSwan_SoundInit(void)
    }
 
    RedoVolume();
-}
-
-void WSwan_SoundKill(void)
-{
-   int i;
-   for(i = 0; i < 2; i++)
-   {
-      Blip_Buffer_deinit(&sbuf[i]);
-   }
 }
 
 bool WSwan_SetSoundRate(uint32 rate)

@@ -33,11 +33,17 @@ typedef blip_u64 blip_resampled_time_t;
 typedef blip_resampled_time_t resampled_time_t;
 typedef blip_time_t blip_buf_t_;
 
+/* Unread samples plus the span of one synthesis step */
+#define blip_widest_impulse_  16
+#define blip_buffer_extra_    (blip_widest_impulse_ + 2)
+
+/* Holds the 60 ms the sound core asks for at up to 48000 Hz */
+#define BLIP_BUFFER_MAX       2928
+
 typedef struct
 {
    blip_u64 factor;
    blip_resampled_time_t offset;
-   blip_buf_t_* buffer;
    blip_long buffer_size;
    blip_long reader_accum;
    int bass_shift;
@@ -46,6 +52,7 @@ typedef struct
    int bass_freq;
    int length;
    int modified;
+   blip_buf_t_ buffer[BLIP_BUFFER_MAX + blip_buffer_extra_];
 } Blip_Buffer;
 
 /* Snapshot of the small in-flight resampler state (integrator,
@@ -67,11 +74,10 @@ void Blip_Buffer_save_state(Blip_Buffer* bbuf, Blip_Buffer_state* st);
 int Blip_Buffer_load_state(Blip_Buffer* bbuf, const Blip_Buffer_state* st);
 
 void Blip_Buffer_init(Blip_Buffer* bbuf);
-void Blip_Buffer_deinit(Blip_Buffer* bbuf);
 
 /* Set output sample rate and buffer length in milliseconds (1/1000 sec, defaults
- * to 1/4 second), then clear buffer. Returns NULL on success, otherwise if there
- * isn't enough memory, returns error without affecting current buffer setup.
+ * to 1/4 second), then clear buffer. Returns NULL on success, or an error without
+ * affecting the current setup if that exceeds BLIP_BUFFER_MAX samples.
  */
 blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf,
       long samples_per_sec, int msec_length /*= 1000 / 4*/);
@@ -139,8 +145,6 @@ blip_resampled_time_t Blip_Buffer_clock_rate_factor(Blip_Buffer* bbuf,
 
 
 /* Internal */
-#define blip_widest_impulse_  16
-#define blip_buffer_extra_    (blip_widest_impulse_ + 2)
 #define blip_res              (1 << BLIP_PHASE_BITS)
 #define blip_sample_bits      30
 

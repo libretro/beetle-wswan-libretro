@@ -1,10 +1,9 @@
-// Blip_Buffer 0.4.1. http://www.slack.net/~ant/
+/* Blip_Buffer 0.4.1. http://www.slack.net/~ant/ */
 
 #include "../include/blip/Blip_Buffer.h"
 
 #include <limits.h>
 #include <string.h>
-#include <stdlib.h>
 
 #ifndef ULLONG_MAX
 #define ULLONG_MAX 18446744073709551615ULL
@@ -29,7 +28,6 @@ void Blip_Buffer_init(Blip_Buffer* bbuf)
 {
 	bbuf->factor       = (blip_u64)ULLONG_MAX;
 	bbuf->offset       = 0;
-	bbuf->buffer       = 0;
 	bbuf->buffer_size  = 0;
 	bbuf->sample_rate  = 0;
 	bbuf->reader_accum = 0;
@@ -39,30 +37,21 @@ void Blip_Buffer_init(Blip_Buffer* bbuf)
 	bbuf->length       = 0;
 }
 
-void Blip_Buffer_deinit(Blip_Buffer* bbuf)
-{
-	if (bbuf->buffer)
-		free(bbuf->buffer);
-}
-
 void Blip_Buffer_clear(Blip_Buffer* bbuf, int entire_buffer)
 {
 	bbuf->offset      = 0;
 	bbuf->reader_accum = 0;
 	bbuf->modified    = 0;
-	if (bbuf->buffer)
-	{
-		long count = (entire_buffer ? bbuf->buffer_size : Blip_Buffer_samples_avail(bbuf));
-		memset(bbuf->buffer, 0, (count + blip_buffer_extra_) * sizeof(blip_buf_t_));
-	}
+	memset(bbuf->buffer, 0, ((entire_buffer ? bbuf->buffer_size
+		: Blip_Buffer_samples_avail(bbuf)) + blip_buffer_extra_) * sizeof(blip_buf_t_));
 }
 
 blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf, long new_rate, int msec)
 {
-	// start with maximum length that resampled time can represent
+	/* start with maximum length that resampled time can represent */
 	blip_s64 new_size = (ULLONG_MAX >> BLIP_BUFFER_ACCURACY) - blip_buffer_extra_ - 64;
 
-	// simple safety check, since code elsewhere may not be safe for sizes approaching (2 ^ 31).
+	/* simple safety check, since code elsewhere may not be safe for sizes approaching (2 ^ 31). */
 	if (new_size > ((1LL << 30) - 1))
 		new_size = (1LL << 30) - 1;
 
@@ -73,18 +62,12 @@ blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf, long new_rate, int m
 			new_size = s;
 	}
 
-	if (bbuf->buffer_size != new_size)
-	{
-		void* p = realloc(bbuf->buffer, (new_size + blip_buffer_extra_) * sizeof (bbuf->buffer[0]));
-		if (!p)
-			return "Out of memory";
-
-		bbuf->buffer = (blip_buf_t_*) p;
-	}
+	if (new_size > BLIP_BUFFER_MAX)
+		return "Buffer too long";
 
 	bbuf->buffer_size = new_size;
 
-	// update things based on the sample rate
+	/* update things based on the sample rate */
 	bbuf->sample_rate = new_rate;
 	bbuf->length = new_size * 1000 / new_rate - 1;
 	if (bbuf->clock_rate)
@@ -93,7 +76,7 @@ blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf, long new_rate, int m
 
 	Blip_Buffer_clear(bbuf, 1);
 
-	return 0; // success
+	return 0; /* success */
 }
 
 blip_resampled_time_t Blip_Buffer_clock_rate_factor(Blip_Buffer* bbuf,
@@ -148,7 +131,7 @@ void Blip_Buffer_remove_samples(Blip_Buffer* bbuf,  long count)
 		long remain;
 		Blip_Buffer_remove_silence(bbuf, count);
 
-		// copy remaining samples to beginning and clear old samples
+		/* copy remaining samples to beginning and clear old samples */
 		remain = Blip_Buffer_samples_avail(bbuf) + blip_buffer_extra_;
 		memmove(bbuf->buffer, bbuf->buffer + count, remain * sizeof(bbuf->buffer[0]));
 		memset(bbuf->buffer + remain, 0, count * sizeof(bbuf->buffer[0]));
@@ -217,9 +200,8 @@ void Blip_Buffer_save_state(Blip_Buffer* bbuf, Blip_Buffer_state* st)
 
 	for (i = 0; i < BLIP_STATE_TAIL_COUNT; i++)
 		st->tail[i] = 0;
-	if (bbuf->buffer)
-		for (i = 0; i < tail_count; i++)
-			st->tail[i] = bbuf->buffer[i];
+	for (i = 0; i < tail_count; i++)
+		st->tail[i] = bbuf->buffer[i];
 }
 
 int Blip_Buffer_load_state(Blip_Buffer* bbuf, const Blip_Buffer_state* st)
@@ -231,12 +213,12 @@ int Blip_Buffer_load_state(Blip_Buffer* bbuf, const Blip_Buffer_state* st)
 	/* In-flight resampler state is only meaningful if the output
 	 * and input rates are unchanged since the state was written. */
 	if (st->sample_rate != bbuf->sample_rate ||
-	    st->clock_rate != bbuf->clock_rate || !bbuf->buffer)
+	    st->clock_rate != bbuf->clock_rate)
 		return 0;
 
-	/* Reject offsets pointing beyond the allocation; a hostile
+	/* The tail only covers this many unread samples. A hostile
 	 * savestate must not become an OOB write through the synth. */
-	if ((blip_long)(st->offset >> BLIP_BUFFER_ACCURACY) > bbuf->buffer_size)
+	if ((st->offset >> BLIP_BUFFER_ACCURACY) > BLIP_STATE_TAIL_COUNT - blip_buffer_extra_)
 		return 0;
 
 	bbuf->offset       = st->offset;
