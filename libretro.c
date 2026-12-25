@@ -347,7 +347,8 @@ static void Reset(void)
 
    for(u0=0;u0<0xc8;u0++)
    {
-      if(u0 != 0xC4 && u0 != 0xC5 && u0 != 0xBA && u0 != 0xBB)
+      /* A write to 0x69 is a sample for Hyper Voice */
+      if(u0 != 0xC4 && u0 != 0xC5 && u0 != 0xBA && u0 != 0xBB && u0 != 0x69)
          WSwan_writeport(u0,startio[u0]);
    }
 

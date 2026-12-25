@@ -143,12 +143,12 @@ void WSwan_SoundUpdate(void)
       }
       else if(ch == 2 && (control & 0x40) && sweep_value) /* Sweep */
       {
-         uint32 tmp_pt         = 2048 - period[ch];
          uint32 meow_timestamp = now - run_time;
          uint32 tmp_run_time   = run_time;
 
          while(tmp_run_time)
          {
+            uint32 tmp_pt      = 2048 - period[ch];
             int32 sub_run_time = tmp_run_time;
 
             if(sound_test & 0x02)

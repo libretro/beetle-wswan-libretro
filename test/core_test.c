@@ -51,6 +51,7 @@ typedef struct
 static link_t bus;
 static int offer_link;
 static int hold_a;
+static long audio_limit; /* Frames to hash, 0 for all */
 static int lend;
 static int lend_rom;
 static struct retro_game_info_ext rom_ext;
@@ -252,6 +253,8 @@ static size_t audio_batch_cb(const int16_t *data, size_t frames)
    size_t i;
    for (i = 0; i < frames * 2; i++)
    {
+      if (audio_limit && out.audio_frames + (long)(i / 2) >= audio_limit)
+         break;
       if (abs(data[i]) > out.peak[i & 1])
          out.peak[i & 1] = abs(data[i]);
       out.audio_hash = (out.audio_hash * 31 + (unsigned short)data[i]) & 0xFFFFFFFFul;
@@ -971,6 +974,43 @@ static void test_interrupts(void)
    stop();
 }
 
+/* A pitch sweep sounds the same, whether or not sound ports are written */
+static void test_sweep(void)
+{
+   output_t idle;
+   int busy;
+
+   audio_limit = 20000;
+   for (busy = 0; busy < 2; busy++)
+   {
+      unsigned i;
+      unsigned pos = begin_program();
+
+      for (i = 0; i < 8; i++) /* [1020 + i] = FF */
+      {
+         pos        = emit(pos, "\xC6\x06", 2);
+         rom[pos++] = (unsigned char)(0x20 + i);
+         pos        = emit(pos, "\x10\xFF", 2);
+      }
+      pos = emit_out(pos, 0x8F, 0x40);
+      pos = emit_out(pos, 0x85, 0x04);
+      pos = emit_out(pos, 0x8A, 0xFF);
+      pos = emit_out(pos, 0x8C, 0x05);
+      pos = emit_out(pos, 0x8D, 0x00);
+      pos = emit_out(pos, 0x91, 0x09);
+      pos = emit_out(pos, 0x90, 0x44);
+      if (busy)
+         pos = emit(pos, "\xE6\x9E\xEB\xFC", 4);
+      run_program(pos, 30);
+      stop();
+      if (!busy)
+         idle = out;
+   }
+   audio_limit = 0;
+   check(out.peak[0] > 100 && out.audio_frames > 20000 && idle.audio_frames > 20000
+         && out.audio_hash == idle.audio_hash, "pitch sweeps by its own clock");
+}
+
 static void test_ports(void)
 {
    const unsigned char *ram;
@@ -1005,6 +1045,13 @@ static void test_ports(void)
    run_program(pos, 5);
    check(out.peak[0] > 1000 && !out.peak[1], "Hyper Voice plays on the left alone");
    stop();
+
+   pos = begin_program();
+   pos = emit_out(pos, 0x6A, 0x80);
+   pos = emit_out(pos, 0x69, 0x40);
+   run_program(pos, 5);
+   check(out.peak[0] > 1000 && !out.peak[1], "the first Hyper Voice sample goes to the left");
+   stop();
 }
 
 int main(void)
@@ -1019,6 +1066,7 @@ int main(void)
    test_cheats();
    test_interrupts();
    test_ports();
+   test_sweep();
    test_link();
    test_sram_seed();
    printf("%d failure(s)\n", failures);
