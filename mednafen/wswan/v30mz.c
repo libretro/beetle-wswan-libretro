@@ -273,7 +273,8 @@ typedef enum
 #define DIVB												\
 	result = (int16)I.regs.w[AW];							\
 	result2 = result % (int16)((int8)tmp);					\
-	if ((result /= (int16)((int8)tmp)) > 0xff) {			\
+	result /= (int16)((int8)tmp);							\
+	if (result > 0x7f || result < -0x80) {					\
 		nec_interrupt(0); break;							\
 	} else {												\
 		I.regs.b[AL] = result;								\
@@ -291,9 +292,15 @@ typedef enum
 	}
 
 #define DIVW												\
-	result = ((uint32)I.regs.w[DW] << 16) + I.regs.w[AW];	\
+	uresult = ((uint32)I.regs.w[DW] << 16) + I.regs.w[AW];	\
+	/* The host cannot represent this quotient either */	\
+	if (uresult == 0x80000000 && tmp == 0xffff) {			\
+		nec_interrupt(0); break;							\
+	}														\
+	result = (int32)uresult;								\
 	result2 = result % (int32)((int16)tmp);					\
-	if ((result /= (int32)((int16)tmp)) > 0xffff) {			\
+	result /= (int32)((int16)tmp);							\
+	if (result > 0x7fff || result < -0x8000) {				\
 		nec_interrupt(0); break;							\
 	} else {												\
 		I.regs.w[AW]=result;								\

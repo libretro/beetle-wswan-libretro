@@ -88,6 +88,21 @@ static unsigned cycles_for(const uint8 *code, unsigned len)
    return v30mz_timestamp;
 }
 
+/* Divides DX:AX or AX by BX or BL. Returns AX, or -1 if the CPU trapped. */
+static long idiv(const uint8 *code, uint16 dx, uint16 ax, uint16 bx)
+{
+   setup(code, 2);
+   ram[0] = 0x00; /* vector 0: 2000:0100 */
+   ram[1] = 0x01;
+   ram[2] = 0x00;
+   ram[3] = 0x20;
+   v30mz_set_reg(NEC_DW, dx);
+   v30mz_set_reg(NEC_AW, ax);
+   v30mz_set_reg(NEC_BW, bx);
+   v30mz_execute(1);
+   return (v30mz_get_reg(NEC_PS) == 0x2000) ? -1 : (long)v30mz_get_reg(NEC_AW);
+}
+
 int main(void)
 {
    static const uint8 poll_op[]     = { 0x9b };
@@ -96,6 +111,8 @@ int main(void)
    static const uint8 rep_es[]      = { 0xf3, 0x26, 0xa4 };
    static const uint8 es_rep[]      = { 0x26, 0xf3, 0xa4 };
    static const uint8 enter[]       = { 0xc8, 0xff, 0xff, 0x02 };
+   static const uint8 idiv8[]       = { 0xf6, 0xfb };
+   static const uint8 idiv16[]      = { 0xf7, 0xfb };
    static const uint8 undefined[][2] = {
       { 0xf6, 0xc8 }, { 0xf7, 0xc8 }, { 0xfe, 0xd0 }, { 0xfe, 0xd8 },
       { 0xfe, 0xe0 }, { 0xfe, 0xe8 }, { 0xfe, 0xf0 }, { 0xfe, 0xf8 },
@@ -129,6 +146,12 @@ int main(void)
          "last of several overrides wins");
    v30mz_execute(1 - v30mz_ICount);
    check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xCD, "override ends with its instruction");
+
+   check(idiv(idiv16, 0x8000, 0x0000, 0xffff) == -1, "IDIV of 80000000 by -1 traps");
+   check(idiv(idiv16, 0xffff, 0x0000, 0x0001) == -1, "IDIV with a quotient of -65536 traps");
+   check(idiv(idiv16, 0xffff, 0x8000, 0x0001) == 0x8000, "IDIV with a quotient of -32768");
+   check(idiv(idiv8,  0x0000, 0x0080, 0x0001) == -1, "IDIV with a quotient of 128 traps");
+   check(idiv(idiv8,  0x0000, 0xff80, 0x0001) == 0x0080, "IDIV with a quotient of -128");
 
    /* A frame size of -1 copies a word to the address after it */
    setup(enter, sizeof(enter));
