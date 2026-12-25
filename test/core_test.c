@@ -1011,6 +1011,73 @@ static void test_sweep(void)
          && out.audio_hash == idle.audio_hash, "pitch sweeps by its own clock");
 }
 
+/* The vblank handler shows whether A is held as the color of the screen */
+static void test_input_lag(void)
+{
+   unsigned pos = begin_program();
+   int linked;
+
+   pos = emit(pos, "\xC7\x06\x18\x01\x00\x04", 6);        /* vector 46: F000:0400 */
+   pos = emit(pos, "\xC7\x06\x1A\x01\x00\xF0", 6);
+   pos = emit_out(pos, 0x1C, 0xF0);
+   pos = emit_out(pos, 0xB0, 0x40);
+   pos = emit_out(pos, 0xB2, 0x40);
+   pos = emit_out(pos, 0xB5, 0x40);
+   pos = emit(pos, "\xBC\x00\x20", 3);                    /* sp = 2000 */
+   emit(pos, "\xFB\xF4\xEB\xFD", 4);                      /* sti; hlt; jmp */
+   /* in al, B5; shr al, 2; and al, 1; out 01, al; al = 40; out B6, al; iret */
+   emit(0x400, "\xE4\xB5\xC0\xE8\x02\x24\x01\xE6\x01\xB0\x40\xE6\xB6\xCF", 14);
+
+   for (linked = 0; linked < 2; linked++)
+   {
+      unsigned short before;
+
+      if (linked)
+         start_linked(1);
+      else
+         start();
+      run(5);
+      before = screen[0];
+      hold_a = 1;
+      run(1);
+      hold_a = 0;
+      check(screen[0] != before && screen[224 * 144 - 1] == screen[0], linked
+            ? "a key press shows in the same frame while linked"
+            : "a key press shows in the same frame");
+      if (linked)
+         stop_linked();
+      else
+         stop();
+   }
+}
+
+/* With the line count changing all the time, frames do not end with the
+ * retro_run, but a lent framebuffer does */
+static void test_linked_video(void)
+{
+   output_t own;
+   int portrait;
+
+   make_rom(1);
+   for (portrait = 0; portrait < 2; portrait++)
+   {
+      opt_rotate = portrait ? "portrait" : "landscape";
+      start_linked(1);
+      run(60);
+      own = out;
+      stop_linked();
+      lend = 1;
+      start_linked(1);
+      run(60);
+      stop_linked();
+      lend = 0;
+      check(out.lent_frames > 0 && own.video_hash == out.video_hash, portrait
+            ? "lent portrait framebuffer gets the same picture while linked"
+            : "lent framebuffer gets the same picture while linked");
+   }
+   opt_rotate = "landscape";
+}
+
 static void test_ports(void)
 {
    const unsigned char *ram;
@@ -1067,6 +1134,8 @@ int main(void)
    test_interrupts();
    test_ports();
    test_sweep();
+   test_input_lag();
+   test_linked_video();
    test_link();
    test_sram_seed();
    printf("%d failure(s)\n", failures);

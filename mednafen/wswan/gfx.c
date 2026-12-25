@@ -40,6 +40,7 @@ static uint32 ColorMapC[256];        /* wsCols in the output format */
 
 static uint8 wsLine;                 /*current scanline*/
 static uint8 NextLine;               /*first line of this frame not yet drawn*/
+static uint8 LineBegun;              /*the interrupts at the start of wsLine were raised*/
 
 static uint8 SpriteTable[2][0x80][4];
 static uint32 SpriteCountCache[2];
@@ -549,16 +550,15 @@ static void wsScanline(uint16 *target, int step, int depth)
    }
 }
 
-/* Draws up to and including the current line, or the last one in vblank. A write to LCDVtotal during
+/* Draws up to and including the current line. A write to LCDVtotal during
  * vblank can make the line counter wrap past the first lines of a frame;
  * those are drawn along with the line it lands on, as are lines that were
  * skipped or need to be drawn again. */
 static void DrawLines(MDFN_Surface *surface)
 {
    uint8 line = wsLine;
-   uint8 end  = (line < 144) ? line + 1 : 144;
 
-   for(wsLine = NextLine; wsLine < end; wsLine++)
+   for(wsLine = NextLine; wsLine <= line; wsLine++)
    {
       int32 offset = wsLine * surface->pitch;
 
@@ -574,7 +574,7 @@ static void DrawLines(MDFN_Surface *surface)
 
 bool wsAtFrameStart(void)
 {
-   return wsLine == 0 && NextLine == 0;
+   return NextLine == 0;
 }
 
 void wsRedrawFrame(void)
@@ -598,11 +598,36 @@ static bool TimerStep(uint16 *counter, uint16 timer_period, uint8 timer_control)
    return !next;
 }
 
+/* Interrupts come as the line counter changes, 32 cycles before the rest */
+static void BeginLine(void)
+{
+   if(wsLine == LineCompare)
+      WSwan_Interrupt(WSINT_LINE_HIT);
+
+   if(TimerStep(&HBCounter, HBTimerPeriod, BTimerControl))
+      WSwan_Interrupt(WSINT_HBLANK_TIMER);
+
+   if(wsLine == 144)
+   {
+      WSwan_Interrupt(WSINT_VBLANK);
+      if(TimerStep(&VBCounter, VBTimerPeriod, BTimerControl >> 2))
+         WSwan_Interrupt(WSINT_VBLANK_TIMER);
+      WSwan_PollKeys();
+   }
+}
+
+/* Returns whether the picture is complete. The next line then begins with
+ * the vblank interrupt, so that its handler gets the latest input. */
 bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 {
-   bool ret = false;
+   if(!LineBegun)
+      BeginLine();
+   LineBegun = false;
 
-   if(wsLine <= 144 && !skip)
+   Comm_Execute(32);
+   WSwan_RTCClock(256);
+
+   if(wsLine < 144 && !skip)
       DrawLines(surface);
 
    Comm_Process();
@@ -635,8 +660,6 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    {
       FrameWhichActive = !FrameWhichActive;
       LineSpritesValid = false;
-      NextLine = 0;
-      ret = true;
    }
 
    Comm_Execute(128);
@@ -649,24 +672,11 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
    Comm_Execute(96);
    wsLine = (wsLine + 1) % (MAX(144, LCDVtotal) + 1);
 
-   if(wsLine == LineCompare)
-      WSwan_Interrupt(WSINT_LINE_HIT);
+   if(wsLine != 144)
+      return false;
 
-   if(TimerStep(&HBCounter, HBTimerPeriod, BTimerControl))
-      WSwan_Interrupt(WSINT_HBLANK_TIMER);
-
-   if(wsLine == 144)
-   {
-      WSwan_Interrupt(WSINT_VBLANK);
-      if(TimerStep(&VBCounter, VBTimerPeriod, BTimerControl >> 2))
-         WSwan_Interrupt(WSINT_VBLANK_TIMER);
-      WSwan_PollKeys();
-   }
-
-   Comm_Execute(32);
-   WSwan_RTCClock(256);
-
-   return(ret);
+   NextLine = 0;
+   return true;
 }
 
 #define LERP_MONO_PALETTE_COLOR(start, end, offset) (uint32)(((float)(((15 - offset) * start) + (offset * end)) / 15.0f) + 0.5f)
@@ -737,8 +747,11 @@ void WSwan_GfxReset(void)
 {
    unsigned u0;
 
-   wsLine=0;
+   /* In vblank, so that every retro_run ends as one begins, also those of a
+    * fixed length with the link port attached */
+   wsLine=144;
    NextLine=0;
+   LineBegun=true;
    wsSetVideo(0,true);
 
    memset(SpriteTable, 0, sizeof(SpriteTable));
@@ -795,6 +808,7 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
       SFARRAY32(wsColors, 8),
 
       SFVAR(wsLine),
+      SFVAR(LineBegun),
 
       SFARRAYN(&SpriteTable[0][0][0], 2 * 0x80 * 4, "SpriteTable"),
       SFARRAY32N(&SpriteCountCache[0], 2 * 1, "SpriteCountCache"),
@@ -839,7 +853,10 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
    };
 
    if(load)
+   {
       LineSpritesValid = false;
+      LineBegun = true; /* As in older states */
+   }
 
    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "GFX", false))
       return(0);

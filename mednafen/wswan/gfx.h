@@ -13,8 +13,7 @@ void WSWan_TCacheInvalidByAddr(uint32);
 
 /* Returns true on the line after which a frame is complete */
 bool wsExecuteLine(MDFN_Surface *surface, bool skip);
-/* True if the next line is the first of a frame, which is then complete
- * within 145 lines */
+/* True if nothing of the current frame was drawn yet */
 bool wsAtFrameStart(void);
 /* Draws the frame in progress again from its first line */
 void wsRedrawFrame(void);

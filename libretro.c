@@ -511,6 +511,21 @@ static void *frame_acquire(MDFN_Surface *surface, bool borrow, size_t *pitch)
    return data;
 }
 
+/* Moves what was drawn of an unfinished frame out of the frontend's
+ * framebuffer, which does not survive this retro_run. */
+static void frame_keep(const void *frame, size_t pitch)
+{
+   MDFN_Surface surface;
+   size_t row;
+   unsigned y;
+   unsigned height = (rotate_tall && !hw_rotate_enabled) ? FB_WIDTH : FB_HEIGHT;
+   uint8_t *own    = (uint8_t*)frame_acquire(&surface, false, &row);
+
+   if (own != frame)
+      for (y = 0; y < height; y++)
+         memcpy(own + y * row, (const uint8_t*)frame + y * pitch, row);
+}
+
 /* Runs the fixed span of a retro_run while the link port is attached. It
  * usually is one frame, but LCDVtotal can make the two drift apart. Returns
  * the last frame finished within it and its pitch, or NULL if there is none. */
@@ -537,6 +552,9 @@ static void *run_link_span(MDFN_Surface *surface, bool skip,
    }
 
    Comm_LinkFrameEnd();
+
+   if (!shown && !skip)
+      frame_keep(frame, *pitch);
 
    *pitch = shown_pitch;
    return shown;
