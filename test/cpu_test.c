@@ -124,7 +124,11 @@ int main(void)
    static const uint8 many_es_mov[] = { 0x2e, 0x36, 0xf0, 0x26, 0xa0, 0x34, 0x12, 0xa0, 0x34, 0x12 };
    static const uint8 rep_es[]      = { 0xf3, 0x26, 0xa4 };
    static const uint8 es_rep[]      = { 0x26, 0xf3, 0xa4 };
-   static const uint8 enter[]       = { 0xc8, 0xff, 0xff, 0x02 };
+   static const uint8 enter[]       = { 0xc8, 0x10, 0x00, 0x02 };
+   static const uint8 pop_sp[]      = { 0x5c };
+   static const uint8 aam_7[]       = { 0xd4, 0x07 };
+   static const uint8 lds_wrap[]    = { 0xc5, 0x07 };
+   static const uint8 call_far[]    = { 0xff, 0x1f };
    static const uint8 idiv8[]       = { 0xf6, 0xfb };
    static const uint8 idiv16[]      = { 0xf7, 0xfb };
    static const uint8 undefined[][2] = {
@@ -163,9 +167,11 @@ int main(void)
 
    check(idiv(idiv16, 0x8000, 0x0000, 0xffff) == -1, "IDIV of 80000000 by -1 traps");
    check(idiv(idiv16, 0xffff, 0x0000, 0x0001) == -1, "IDIV with a quotient of -65536 traps");
-   check(idiv(idiv16, 0xffff, 0x8000, 0x0001) == 0x8000, "IDIV with a quotient of -32768");
+   check(idiv(idiv16, 0xffff, 0x8000, 0x0001) == -1, "IDIV with a quotient of -32768 traps");
    check(idiv(idiv8,  0x0000, 0x0080, 0x0001) == -1, "IDIV with a quotient of 128 traps");
-   check(idiv(idiv8,  0x0000, 0xff80, 0x0001) == 0x0080, "IDIV with a quotient of -128");
+   check(idiv(idiv8,  0x0000, 0xff80, 0x0001) == -1, "IDIV with a quotient of -128 traps");
+   check(idiv(idiv8,  0x0000, 0xff81, 0x0001) == 0x0081, "IDIV with a quotient of -127");
+   check(idiv(idiv8,  0x0000, 0x8000, 0x0000) == 0x0081, "IDIV of 8000 by 0 does not trap");
 
    check((flags_after(0x12, 0x00, 0x7f) & 0x810) == 0x810,
          "ADC of 7F and carry overflows and half-carries");
@@ -174,13 +180,52 @@ int main(void)
    check((flags_after(0x1a, 0xff, 0x7f) & 0x810) == 0x810,
          "SBB of 7F and borrow from -1 overflows and half-borrows");
 
-   /* A frame size of -1 copies a word to the address after it */
+   /* The outer frame pointer is copied to the address after it */
    setup(enter, sizeof(enter));
-   ram[0x30FFC] = 0x34;
-   ram[0x30FFD] = 0x12;
+   v30mz_set_reg(NEC_BP, 0x0ffd);
+   ram[0x30FFB] = 0x34;
+   ram[0x30FFC] = 0x12;
    v30mz_execute(1);
-   check(ram[0x30FFD] == 0x34 && ram[0x30FFE] == 0x12,
-         "ENTER reads a frame pointer before writing it");
+   check(ram[0x30FFC] == 0x34 && ram[0x30FFD] == 0x12,
+         "ENTER copies a frame pointer from the calling frame");
+   check(v30mz_get_reg(NEC_BP) == 0x0ffe && v30mz_get_reg(NEC_SP) == 0x0fea
+         && ram[0x30FFA] == 0xfe && ram[0x30FFB] == 0x0f,
+         "ENTER sets up the new frame last");
+
+   setup(pop_sp, sizeof(pop_sp));
+   ram[0x31000] = 0x34;
+   ram[0x31001] = 0x12;
+   v30mz_execute(1);
+   check(v30mz_get_reg(NEC_SP) == 0x1234, "POP SP loads the popped value");
+
+   setup(aam_7, sizeof(aam_7));
+   v30mz_set_reg(NEC_AW, 52);
+   v30mz_execute(1);
+   check(v30mz_get_reg(NEC_AW) == 0x0703, "AAM divides by its operand");
+
+   /* A far pointer across a 64KB boundary, and one across a segment's end */
+   setup(lds_wrap, sizeof(lds_wrap));
+   v30mz_set_reg(NEC_DS0, 0x4001);
+   v30mz_set_reg(NEC_BW, 0xffee);
+   ram[0x50000] = 0x78;
+   ram[0x50001] = 0x56;
+   v30mz_execute(1);
+   check(v30mz_get_reg(NEC_DS0) == 0x5678, "LDS reads past a 64KB boundary");
+   setup(lds_wrap, sizeof(lds_wrap));
+   v30mz_set_reg(NEC_DS0, 0x4001);
+   v30mz_set_reg(NEC_BW, 0xfffe);
+   ram[0x40010] = 0x78;
+   ram[0x40011] = 0x56;
+   v30mz_execute(1);
+   check(v30mz_get_reg(NEC_DS0) == 0x5678, "LDS wraps at the end of the segment");
+
+   /* The return address lands on the pointer */
+   setup(call_far, sizeof(call_far));
+   v30mz_set_reg(NEC_DS0, 0x3000);
+   v30mz_set_reg(NEC_BW, 0x0ffc);
+   v30mz_execute(1);
+   check(v30mz_get_reg(NEC_PS) == CODE_SEG && v30mz_get_reg(NEC_PC) == 2,
+         "CALL FAR pushes before it reads the target");
 
    for (k = 0; k < 2; k++)
    {

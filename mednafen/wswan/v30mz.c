@@ -153,8 +153,9 @@ typedef enum
 
 #define POP(var) \
 { \
-   var = ReadWord((((I.sregs[SS]<<4)+I.regs.w[SP]))); \
+   uint32 pop_addr = (I.sregs[SS]<<4)+I.regs.w[SP]; \
    I.regs.w[SP]+=2; \
+   var = ReadWord(pop_addr); \
 }
 
 #define POPNOVAR() \
@@ -215,106 +216,11 @@ typedef enum
 		break;								\
 	}
 
-#define ADJ4(param1,param2)					\
-	if (AF || ((I.regs.b[AL] & 0xf) > 9))	\
-	{										\
-		uint16 tmp;							\
-		tmp = I.regs.b[AL] + param1;	\
-		I.regs.b[AL] = tmp;	\
-		I.AuxVal = 1;						\
-		I.CarryVal |= tmp & 0x100; /*if(tmp&0x100){puts("Meow"); }*//* Correct? */	\
-	}										\
-	if (CF || (I.regs.b[AL] > 0x9f))		\
-	{										\
-		I.regs.b[AL] += param2;				\
-		I.CarryVal = 1;						\
-	}										\
-	SetSZPF_Byte(I.regs.b[AL])
-
-#define ADJB(param1,param2)					\
-	if (AF || ((I.regs.b[AL] & 0xf) > 9))	\
-    {										\
-		I.regs.b[AL] += param1;				\
-		I.regs.b[AH] += param2;				\
-		I.AuxVal = 1;						\
-		I.CarryVal = 1;						\
-    }										\
-	else									\
-	{										\
-		I.AuxVal = 0;						\
-		I.CarryVal = 0;						\
-    }										\
-	I.regs.b[AL] &= 0x0F
-
-
 #define XchgAWReg(Reg) 						\
     uint16 tmp; 								\
 	tmp = I.regs.w[Reg]; 					\
 	I.regs.w[Reg] = I.regs.w[AW]; 			\
 	I.regs.w[AW] = tmp
-
-#define ROL_uint8 I.CarryVal = dst & 0x80; dst = (dst << 1)+CF
-#define ROL_uint16 I.CarryVal = dst & 0x8000; dst = (dst << 1)+CF
-#define ROR_uint8 I.CarryVal = dst & 0x1; dst = (dst >> 1)+(CF<<7)
-#define ROR_uint16 I.CarryVal = dst & 0x1; dst = (dst >> 1)+(CF<<15)
-#define ROLC_uint8 dst = (dst << 1) + CF; SetCFB(dst)
-#define ROLC_uint16 dst = (dst << 1) + CF; SetCFW(dst)
-#define RORC_uint8 dst = (CF<<8)+dst; I.CarryVal = dst & 0x01; dst >>= 1
-#define RORC_uint16 dst = (CF<<16)+dst; I.CarryVal = dst & 0x01; dst >>= 1
-#define SHL_uint8(c) dst <<= c;	SetCFB(dst); SetSZPF_Byte(dst);	PutbackRMByte(ModRM,(uint8)dst)
-#define SHL_uint16(c) dst <<= c;	SetCFW(dst); SetSZPF_Word(dst);	PutbackRMWord(ModRM,(uint16)dst)
-#define SHR_uint8(c) dst >>= c-1; I.CarryVal = dst & 0x1; dst >>= 1; SetSZPF_Byte(dst); PutbackRMByte(ModRM,(uint8)dst)
-#define SHR_uint16(c) dst >>= c-1; I.CarryVal = dst & 0x1; dst >>= 1; SetSZPF_Word(dst); PutbackRMWord(ModRM,(uint16)dst)
-#define SHRA_uint8(c) dst = ((int8)dst) >> (c-1);	I.CarryVal = dst & 0x1;	dst = ((int8)((uint8)dst)) >> 1; SetSZPF_Byte(dst); PutbackRMByte(ModRM,(uint8)dst)
-#define SHRA_uint16(c) dst = ((int16)dst) >> (c-1);	I.CarryVal = dst & 0x1;	dst = ((int16)((uint16)dst)) >> 1; SetSZPF_Word(dst); PutbackRMWord(ModRM,(uint16)dst)
-
-#define DIVUB												\
-	uresult = I.regs.w[AW];									\
-	uresult2 = uresult % tmp;								\
-	if ((uresult /= tmp) > 0xff) {							\
-		nec_interrupt(0); break;							\
-	} else {												\
-		I.regs.b[AL] = uresult;								\
-		I.regs.b[AH] = uresult2;							\
-	}
-
-#define DIVB												\
-	result = (int16)I.regs.w[AW];							\
-	result2 = result % (int16)((int8)tmp);					\
-	result /= (int16)((int8)tmp);							\
-	if (result > 0x7f || result < -0x80) {					\
-		nec_interrupt(0); break;							\
-	} else {												\
-		I.regs.b[AL] = result;								\
-		I.regs.b[AH] = result2;								\
-	}
-
-#define DIVUW												\
-	uresult = (((uint32)I.regs.w[DW]) << 16) | I.regs.w[AW];\
-	uresult2 = uresult % tmp;								\
-	if ((uresult /= tmp) > 0xffff) {						\
-		nec_interrupt(0); break;							\
-	} else {												\
-		I.regs.w[AW]=uresult;								\
-		I.regs.w[DW]=uresult2;								\
-	}
-
-#define DIVW												\
-	uresult = ((uint32)I.regs.w[DW] << 16) + I.regs.w[AW];	\
-	/* The host cannot represent this quotient either */	\
-	if (uresult == 0x80000000 && tmp == 0xffff) {			\
-		nec_interrupt(0); break;							\
-	}														\
-	result = (int32)uresult;								\
-	result2 = result % (int32)((int16)tmp);					\
-	result /= (int32)((int16)tmp);							\
-	if (result > 0x7fff || result < -0x8000) {				\
-		nec_interrupt(0); break;							\
-	} else {												\
-		I.regs.w[AW]=result;								\
-		I.regs.w[DW]=result2;								\
-	}
-
 
 typedef union
 {                   /* eight general registers */
@@ -443,7 +349,18 @@ static unsigned EA_205(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[IY]+(int16)
 static unsigned EA_206(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_207(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
 
-static unsigned (*const GetEA[192])(void)={
+/* Without a memory operand to encode, LEA, LDS, LES and the far jumps and calls
+ * add up another pair of registers. */
+static unsigned EA_300(void) { EO=I.regs.w[BW]+I.regs.w[AW]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_301(void) { EO=I.regs.w[BW]+I.regs.w[CW]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_302(void) { EO=I.regs.w[BP]+I.regs.w[DW]; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_303(void) { EO=I.regs.w[BP]+I.regs.w[BW]; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_304(void) { EO=I.regs.w[IX]+I.regs.w[SP]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_305(void) { EO=I.regs.w[IY]+I.regs.w[BP]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_306(void) { EO=I.regs.w[BP]+I.regs.w[IX]; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_307(void) { EO=I.regs.w[BW]+I.regs.w[IY]; EA=DefaultBase(DS0)+EO; return EA; }
+
+static unsigned (*const GetEA[256])(void)={
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
@@ -469,7 +386,16 @@ static unsigned (*const GetEA[192])(void)={
 	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207,
 	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207,
 	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207,
-	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207
+	EA_200, EA_201, EA_202, EA_203, EA_204, EA_205, EA_206, EA_207,
+
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307,
+	EA_300, EA_301, EA_302, EA_303, EA_304, EA_305, EA_306, EA_307
 };
 
 /* Byte registers are encoded as AL, CL, DL, BL, AH, CH, DH, BH */
@@ -493,7 +419,8 @@ static unsigned (*const GetEA[192])(void)={
     else WriteWord(EA,val);  \
 }
 
-#define GetnextRMWord ReadWord((EA&0xf0000)|((EA+2)&0xffff))
+/* The second word of a far pointer, whose offset wraps within the segment */
+#define GetnextRMWord ReadWord(EA-EO+((EO+2)&0xffff))
 
 #define PutRMWord(ModRM,val)				\
 {							\
@@ -595,6 +522,320 @@ static INLINE void i_real_popf(void)
 
 /***************************************************************************/
 
+/* Flags the manual leaves undefined are set as on the actual CPU, see
+ * https://github.com/FluBBaOfWard/WSCpuTest */
+
+/* Carry and overflow of the last 8x8 and 16x16 bit multiplication, which
+ * divisions report as their own */
+static uint8 MulOver8, MulOver16;
+
+static INLINE void SetMulDivFlags(bool overflow, bool zero)
+{
+   I.CarryVal  = I.OverVal = overflow;
+   I.AuxVal    = 0;
+   I.SignVal   = 0;
+   I.ZeroVal   = !zero;
+   I.ParityVal = 1;
+}
+
+static uint32 Mul8(uint8 a, uint8 b, bool is_signed)
+{
+   uint32 ret;
+
+   if(is_signed)
+   {
+      int32 res = (int8)a * (int8)b;
+      MulOver8  = res != (int8)res;
+      ret       = (uint16)res;
+   }
+   else
+   {
+      ret       = (uint32)a * b;
+      MulOver8  = ret > 0xff;
+   }
+
+   SetMulDivFlags(MulOver8, true);
+   return ret;
+}
+
+static uint32 Mul16(uint16 a, uint16 b, bool is_signed)
+{
+   uint32 ret;
+
+   if(is_signed)
+   {
+      int32 res = (int32)(int16)a * (int16)b;
+      MulOver16 = res != (int16)res;
+      ret       = (uint32)res;
+   }
+   else
+   {
+      ret       = (uint32)a * b;
+      MulOver16 = ret > 0xffff;
+   }
+
+   SetMulDivFlags(MulOver16, true);
+   return ret;
+}
+
+/* The zero flag of a signed division that traps. num is the magnitude of the
+ * dividend without its low bits; it overflowed an accumulator of 4 more bits
+ * than the operand's. */
+static bool DivOverflowZero(uint32 num, uint32 den, unsigned bits)
+{
+   uint32 k;
+
+   if(!den)
+      return !(num & ((1 << (bits + 4)) - 1) & ~((uint32)0xF << bits));
+
+   for(k = 9; k < 16; k += 2)
+      if(num == k * den || num - k * den == (16 - k) << bits)
+         return true;
+
+   return false;
+}
+
+/* Divides AW or DW:AW. These return false if the division traps. */
+static bool Div8(uint8 den, bool is_signed)
+{
+   uint32 num = I.regs.w[AW];
+
+   if(!is_signed)
+   {
+      if((num >> 8) < den)
+      {
+         uint32 quo = num / den;
+         uint32 rem = num % den;
+
+         SetMulDivFlags(MulOver8, !rem && (quo & 1));
+         I.regs.b[AL] = quo;
+         I.regs.b[AH] = rem;
+         return true;
+      }
+
+      if(den)
+      {
+         uint32 step = (0x100 - den) << 6;
+         SetMulDivFlags(MulOver8, !((num + step) & 0xffc0)
+               || !((num + step * 3) & 0xffc0));
+      }
+      else
+         SetMulDivFlags(MulOver8, !(num & 0x3fc0));
+      return false;
+   }
+   else
+   {
+      uint32 anum = (num & 0x8000) ? 0x10000 - num : num;
+      uint32 aden = (den & 0x80) ? 0x100 - den : den;
+
+      if(anum < (aden << 7) || (num == 0x8000 && !den))
+      {
+         if(!den)
+            I.regs.w[AW] = 0x0081;
+         else
+         {
+            uint32 quo   = anum / aden;
+            uint32 rem   = anum % aden;
+
+            I.regs.b[AL] = ((num >> 8) ^ den) & 0x80 ? 0 - quo : quo;
+            I.regs.b[AH] = (num & 0x8000) ? 0 - rem : rem;
+         }
+         I.CarryVal = I.OverVal = I.AuxVal = 0;
+         SetSZPF_Byte(I.regs.b[AL]);
+         return true;
+      }
+
+      SetMulDivFlags(MulOver8, DivOverflowZero(anum >> 4, aden, 8));
+      return false;
+   }
+}
+
+static bool Div16(uint16 den, bool is_signed)
+{
+   uint32 num = ((uint32)I.regs.w[DW] << 16) | I.regs.w[AW];
+   uint32 quo, rem;
+
+   if(!is_signed)
+   {
+      if((num >> 16) >= den)
+      {
+         if(den)
+         {
+            uint32 step = ((uint32)0x10000 - den) << 14;
+            SetMulDivFlags(MulOver16, !((num + step) & 0xffffc000)
+                  || !((num + step * 3) & 0xffffc000));
+         }
+         else
+            SetMulDivFlags(MulOver16, !(num & 0x3fffc000));
+         return false;
+      }
+
+      quo = num / den;
+      rem = num % den;
+   }
+   else
+   {
+      uint32 anum = (num & 0x80000000) ? 0 - num : num;
+      uint32 aden = (den & 0x8000) ? 0x10000 - den : den;
+
+      if(num == 0x80000000 && !den)
+      {
+         quo = 0x8001;
+         rem = 0;
+      }
+      else if(anum >= (aden << 15))
+      {
+         SetMulDivFlags(MulOver16, DivOverflowZero(anum >> 12, aden, 16));
+         return false;
+      }
+      else
+      {
+         quo = anum / aden;
+         rem = anum % aden;
+
+         if(((num >> 16) ^ den) & 0x8000)
+            quo = 0 - quo;
+         if(num & 0x80000000)
+            rem = 0 - rem;
+      }
+   }
+
+   SetMulDivFlags(MulOver16, !rem && (quo & 1));
+   I.regs.w[AW] = (uint16)quo;
+   I.regs.w[DW] = (uint16)rem;
+   return true;
+}
+
+/* Shifts and rotates by 0-31 bits. op is bits 3-5 of the ModRM byte. */
+static INLINE uint32 ShiftRotate(uint32 op, uint32 val, unsigned count, const unsigned bits)
+{
+   const uint32 mask = ((uint32)1 << bits) - 1;
+   unsigned rot      = count % (bits + ((op & 0x10) != 0));
+   bool flags        = true;
+
+   switch(op)
+   {
+      case 0x00: /* ROL */
+         val = ((val << rot) | (val >> (bits - rot))) & mask;
+         if(count)
+            I.CarryVal = val & 1;
+         flags = false;
+         break;
+      case 0x08: /* ROR */
+         val = ((val >> rot) | (val << (bits - rot))) & mask;
+         if(count)
+            I.CarryVal = val >> (bits - 1);
+         flags = false;
+         break;
+      case 0x10: /* RCL */
+         val |= (uint32)CF << bits;
+         val  = (val << rot) | (val >> (bits + 1 - rot));
+         I.CarryVal = (val >> bits) & 1;
+         val &= mask;
+         flags = false;
+         break;
+      case 0x18: /* RCR */
+         val |= (uint32)CF << bits;
+         val  = (val >> rot) | (val << (bits + 1 - rot));
+         I.CarryVal = (val >> bits) & 1;
+         val &= mask;
+         flags = false;
+         break;
+      case 0x20: /* SHL */
+         if(count)
+            I.CarryVal = ((val << count) >> bits) & 1;
+         val = (val << count) & mask;
+         break;
+      case 0x28: /* SHR */
+         if(count)
+            I.CarryVal = (val >> (count - 1)) & 1;
+         val >>= count;
+         break;
+      case 0x30: /* Undefined */
+         return 0;
+      default: /* SAR */
+         if(val >> (bits - 1))
+            val |= ~mask;
+         if(count)
+         {
+            val        = (uint32)((int32)val >> (count - 1));
+            I.CarryVal = val & 1;
+            val        = (uint32)((int32)val >> 1);
+         }
+         val &= mask;
+         break;
+   }
+
+   if(flags)
+   {
+      I.AuxVal = 0;
+      if(bits == 8)
+         SetSZPF_Byte(val);
+      else
+         SetSZPF_Word(val);
+   }
+
+   if(op & 0x08)
+      I.OverVal = ((val >> (bits - 1)) ^ (val >> (bits - 2))) & 1;
+   else
+      I.OverVal = (val >> (bits - 1)) ^ CF;
+
+   return val;
+}
+
+static uint32 Shift8(uint32 op, uint32 val, unsigned count)
+{
+   return ShiftRotate(op, val, count, 8);
+}
+
+static uint32 Shift16(uint32 op, uint32 val, unsigned count)
+{
+   return ShiftRotate(op, val, count, 16);
+}
+
+/* DAA and DAS */
+static void AdjustDecimal(bool sub)
+{
+   uint32 old = I.regs.b[AL];
+   uint32 adj = 0;
+   uint32 val, diff;
+
+   I.CarryVal = CF || old > 0x99;
+   I.AuxVal   = AF || (old & 0xf) > 9;
+
+   if(I.CarryVal)
+      adj += 0x60;
+   if(I.AuxVal)
+      adj += 0x06;
+
+   val          = (sub ? old - adj : old + adj) & 0xff;
+   diff         = val - old;
+   I.OverVal    = (val ^ old) & (val ^ diff) & 0x80;
+   I.regs.b[AL] = val;
+   SetSZPF_Byte(val);
+}
+
+/* AAA and AAS */
+static void AdjustAscii(bool sub)
+{
+   bool adjust = AF || (I.regs.b[AL] & 0xf) > 9;
+
+   if(adjust)
+   {
+      I.regs.b[AL] += sub ? -6 : 6;
+      I.regs.b[AH] += sub ? -1 : 1;
+   }
+   I.regs.b[AL] &= 0xf;
+
+   I.CarryVal  = I.AuxVal = adjust;
+   I.ZeroVal   = !adjust;
+   I.SignVal   = adjust ? 0 : -1;
+   I.OverVal   = 0;
+   I.ParityVal = 0;
+}
+
+/***************************************************************************/
+
 void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), uint8 (*readport)(uint32), void (*writeport)(uint32, uint8))
 {
    cpu_readmem20 = readmem20;
@@ -633,6 +874,7 @@ void v30mz_reset(void)
 
    prefix_base = 0;
    seg_prefix = 0;
+   MulOver8 = MulOver16 = 0;
    InHLT = 0;
 }
 
@@ -916,6 +1158,27 @@ static int DecodePrefixes(uint8 opcode)
    }
 }
 
+/* Opcode FF, and the operations of FE that do not work on bytes */
+static void DoGroupFF(uint32 ModRM)
+{
+   uint32 tmp, tmp1;
+
+   switch(ModRM & 0x38) {
+      case 0x00: tmp=GetRMWord(ModRM); tmp1 = tmp+1; I.OverVal = (tmp==0x7fff); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* INC */
+      case 0x08: tmp=GetRMWord(ModRM); tmp1 = tmp-1; I.OverVal = (tmp==0x8000); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* DEC */
+      case 0x10: tmp=GetRMWord(ModRM); PUSH(I.pc);	I.pc = (uint16)tmp; CLKM(6,5); break; /* CALL */
+      case 0x18: (*GetEA[ModRM])(); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLKM(12,1); break; /* CALL FAR */
+      case 0x20: I.pc = GetRMWord(ModRM); CLKM(5,4); break; /* JMP */
+      case 0x28: (*GetEA[ModRM])(); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLKM(10,1); break; /* JMP FAR */
+      case 0x30: tmp=GetRMWord(ModRM); PUSH(tmp); CLKM(2,1); break;
+      default: /* Undefined, does nothing */
+         if(ModRM < 0xc0)
+            (*GetEA[ModRM])();
+         CLK(1);
+         break;
+   }
+}
+
 /* Runs instructions until the cycles are used up. They are all executed in
  * this one function, which spares a call and its register saves for each. */
 static void RunOpcodes(void)
@@ -940,8 +1203,8 @@ next:
 dispatch:
    switch(opcode)
    {
-      default:
-         CLK(10);
+      default: /* The undefined opcodes 0F, 63-67 and F1 do nothing */
+         CLK(1);
          break;
 
          OP( 0x00, i_add_br8  ) { DEF_br8;	ADDB;	PutbackRMByte(ModRM,dst);	CLKM(3,1);	 	} OP_EPILOGUE;
@@ -985,7 +1248,7 @@ dispatch:
          OP( 0x23, i_and_r16w ) { DEF_r16w;	ANDW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x24, i_and_ald8 ) { DEF_ald8;	ANDB;	I.regs.b[AL]=dst;			CLK(1);				} OP_EPILOGUE;
          OP( 0x25, i_and_axd16) { DEF_axd16;	ANDW;	I.regs.w[AW]=dst;			CLK(1);	} OP_EPILOGUE;
-         OP( 0x27, i_daa      ) { ADJ4(6,0x60);									CLK(10);	} OP_EPILOGUE;
+         OP( 0x27, i_daa      ) { AdjustDecimal(false);									CLK(10);	} OP_EPILOGUE;
 
          OP( 0x28, i_sub_br8  ) { DEF_br8;	SUBB;	PutbackRMByte(ModRM,dst);	CLKM(3,1); 		} OP_EPILOGUE;
          OP( 0x29, i_sub_wr16 ) { DEF_wr16;	SUBW;	PutbackRMWord(ModRM,dst);	CLKM(3,1);	} OP_EPILOGUE;
@@ -993,7 +1256,7 @@ dispatch:
          OP( 0x2b, i_sub_r16w ) { DEF_r16w;	SUBW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x2c, i_sub_ald8 ) { DEF_ald8;	SUBB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
          OP( 0x2d, i_sub_axd16) { DEF_axd16;	SUBW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
-         OP( 0x2f, i_das      ) { ADJ4(-6,-0x60);						CLK(10);	} OP_EPILOGUE;
+         OP( 0x2f, i_das      ) { AdjustDecimal(true);						CLK(10);	} OP_EPILOGUE;
 
          OP( 0x30, i_xor_br8  ) { DEF_br8;	XORB;	PutbackRMByte(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
          OP( 0x31, i_xor_wr16 ) { DEF_wr16;	XORW;	PutbackRMWord(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
@@ -1001,7 +1264,7 @@ dispatch:
          OP( 0x33, i_xor_r16w ) { DEF_r16w;	XORW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x34, i_xor_ald8 ) { DEF_ald8;	XORB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
          OP( 0x35, i_xor_axd16) { DEF_axd16;	XORW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
-         OP( 0x37, i_aaa      ) { ADJB(6,1);						CLK(9);			} OP_EPILOGUE;
+         OP( 0x37, i_aaa      ) { AdjustAscii(false);						CLK(9);			} OP_EPILOGUE;
 
          OP( 0x38, i_cmp_br8  ) { DEF_br8;	SUBB;					CLKM(2,1); 		} OP_EPILOGUE;
          OP( 0x39, i_cmp_wr16 ) { DEF_wr16;	SUBW;					CLKM(2,1); 		} OP_EPILOGUE;
@@ -1009,7 +1272,7 @@ dispatch:
          OP( 0x3b, i_cmp_r16w ) { DEF_r16w;	SUBW;					CLKM(2,1); 		} OP_EPILOGUE;
          OP( 0x3c, i_cmp_ald8 ) { DEF_ald8;	SUBB;					CLK(1); 		} OP_EPILOGUE;
          OP( 0x3d, i_cmp_axd16) { DEF_axd16;	SUBW;					CLK(1);			} OP_EPILOGUE;
-         OP( 0x3f, i_aas      ) { ADJB(-6,-1);						CLK(9);	} OP_EPILOGUE;
+         OP( 0x3f, i_aas      ) { AdjustAscii(true);						CLK(9);	} OP_EPILOGUE;
 
          OP( 0x40, i_inc_ax  ) { IncWordReg(AW);		CLK(1);	} OP_EPILOGUE;
          OP( 0x41, i_inc_cx  ) { IncWordReg(CW);		CLK(1);	} OP_EPILOGUE;
@@ -1075,9 +1338,9 @@ dispatch:
          OP( 0x62, i_chkind  ) 
          {
             GetModRM;
-            uint32 low  = GetRMWord(ModRM);
-            uint32 high = GetnextRMWord;
-            uint32 tmp  = RegWord(ModRM);
+            int16 low  = (int16)GetRMWord(ModRM);
+            int16 high = (int16)GetnextRMWord;
+            int16 tmp  = (int16)RegWord(ModRM);
 
             CLK(13);
             if (tmp<low || tmp>high) 
@@ -1085,9 +1348,9 @@ dispatch:
          } OP_EPILOGUE;
 
          OP( 0x68, i_push_d16 ) { uint32 tmp;	FETCHuint16(tmp); PUSH(tmp);	CLK(1);	} OP_EPILOGUE;
-         OP( 0x69, i_imul_d16 ) { uint32 tmp;	DEF_r16w; 	FETCHuint16(tmp); dst = (int32)((int16)src)*(int32)((int16)tmp); I.CarryVal = I.OverVal = (((int32)dst) >> 15 != 0) && (((int32)dst) >> 15 != -1);     RegWord(ModRM)=(uint16)dst;     CLKM(4,3);} OP_EPILOGUE;
+         OP( 0x69, i_imul_d16 ) { uint32 tmp;	DEF_r16w; 	FETCHuint16(tmp); dst = Mul16(src, tmp, true); RegWord(ModRM)=(uint16)dst; CLKM(4,3); } OP_EPILOGUE;
          OP( 0x6a, i_push_d8  ) { uint32 tmp = (uint16)((int16)((int8)FETCH)); 	PUSH(tmp);	CLK(1);	} OP_EPILOGUE;
-         OP( 0x6b, i_imul_d8  ) { uint32 src2; DEF_r16w; src2= (uint16)((int16)((int8)FETCH)); dst = (int32)((int16)src)*(int32)((int16)src2); I.CarryVal = I.OverVal = (((int32)dst) >> 15 != 0) && (((int32)dst) >> 15 != -1); RegWord(ModRM)=(uint16)dst; CLKM(4,3); } OP_EPILOGUE;
+         OP( 0x6b, i_imul_d8  ) { uint32 src2; DEF_r16w; src2= (uint16)((int16)((int8)FETCH)); dst = Mul16(src, src2, true); RegWord(ModRM)=(uint16)dst; CLKM(4,3); } OP_EPILOGUE;
          OP( 0x6c, i_insb     ) { i_real_insb(); } OP_EPILOGUE;
          OP( 0x6d, i_insw     ) { i_real_insw(); } OP_EPILOGUE;
          OP( 0x6e, i_outsb    ) { i_real_outsb(); } OP_EPILOGUE;
@@ -1105,8 +1368,8 @@ dispatch:
          OP( 0x79, i_jns     ) { JMP(!SF);			CLK(1); } OP_EPILOGUE;
          OP( 0x7a, i_jp      ) { JMP( PF);			CLK(1); } OP_EPILOGUE;
          OP( 0x7b, i_jnp     ) { JMP(!PF);			CLK(1); } OP_EPILOGUE;
-         OP( 0x7c, i_jl      ) { JMP((SF!=FLAG_O)&&(!ZF));	CLK(1); } OP_EPILOGUE;
-         OP( 0x7d, i_jnl     ) { JMP((ZF)||(SF==FLAG_O));	CLK(1); } OP_EPILOGUE;
+         OP( 0x7c, i_jl      ) { JMP(SF!=FLAG_O);	CLK(1); } OP_EPILOGUE;
+         OP( 0x7d, i_jnl     ) { JMP(SF==FLAG_O);	CLK(1); } OP_EPILOGUE;
          OP( 0x7e, i_jle     ) { JMP((ZF)||(SF!=FLAG_O)); 	CLK(1); } OP_EPILOGUE;
          OP( 0x7f, i_jnle    ) { JMP((SF==FLAG_O)&&(!ZF));	CLK(1); } OP_EPILOGUE;
 
@@ -1176,9 +1439,9 @@ dispatch:
          OP( 0x8a, i_mov_r8b   ) { GetModRM; uint8 src = GetRMByte(ModRM);	RegByte(ModRM)=src;	CLK(1);	} OP_EPILOGUE;
          OP( 0x8b, i_mov_r16w  ) { GetModRM; uint16 src = GetRMWord(ModRM);	RegWord(ModRM)=src; 	CLK(1); } OP_EPILOGUE;
          OP( 0x8c, i_mov_wsreg ) { GetModRM; PutRMWord(ModRM,I.sregs[(ModRM & 0x18) >> 3]);		CLK(1);	} OP_EPILOGUE;
-         OP( 0x8d, i_lea       ) { uint16 ModRM = FETCH; if(ModRM < 192) { (void)(*GetEA[ModRM])(); } RegWord(ModRM)=EO; 	CLK(1);	} OP_EPILOGUE;
+         OP( 0x8d, i_lea       ) { GetModRM; (void)(*GetEA[ModRM])(); RegWord(ModRM)=EO; 	CLK(1);	} OP_EPILOGUE;
          OP( 0x8e, i_mov_sregw ) { GetModRM; uint16 src = GetRMWord(ModRM); CLKM(3,2);
-            switch (ModRM & 0x38) {
+            switch (ModRM & 0x18) {
                case 0x00: I.sregs[DS1] = src; break; /* mov ds1,ew */
                case 0x08: I.sregs[PS] = src; break; /* mov cs,ew */
                case 0x10: I.sregs[SS] = src; break; /* mov ss,ew */
@@ -1248,54 +1511,20 @@ dispatch:
          OP( 0xbe, i_mov_sid16 ) { I.regs.b[IXL] = FETCH; I.regs.b[IXH] = FETCH;	CLK(1); } OP_EPILOGUE;
          OP( 0xbf, i_mov_did16 ) { I.regs.b[IYL] = FETCH; I.regs.b[IYH] = FETCH;	CLK(1); } OP_EPILOGUE;
 
-         OP( 0xc0, i_rotshft_bd8 ) {
-            uint32 src, dst; uint8 c;
-            GetModRM; src = (unsigned)GetRMByte(ModRM); dst=src;
-            c=FETCH;
-            c&=0x1f;
-            CLKM(5,3);
-            if (c) switch (ModRM & 0x38) {
-               case 0x00: do { ROL_uint8;  c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x08: do { ROR_uint8;  c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x10: do { ROLC_uint8; c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x18: do { RORC_uint8; c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x20: SHL_uint8(c);	I.AuxVal = 1; break;
-               case 0x28: SHR_uint8(c);	I.AuxVal = 1; break;
-               case 0x30:  break;
-               case 0x38: SHRA_uint8(c); break;
-            }
-         } OP_EPILOGUE;
-
-         OP( 0xc1, i_rotshft_wd8 ) {
-            GetModRM;
-            uint32 src = (unsigned)GetRMWord(ModRM);
-            uint32 dst = src;
-            uint8 c    = FETCH;
-            c&=0x1f;
-            CLKM(5,3);
-            if (c) switch (ModRM & 0x38) {
-               case 0x00: do { ROL_uint16;  c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x08: do { ROR_uint16;  c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x10: do { ROLC_uint16; c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x18: do { RORC_uint16; c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x20: SHL_uint16(c);	I.AuxVal = 1; break;
-               case 0x28: SHR_uint16(c);	I.AuxVal = 1; break;
-               case 0x30:  break;
-               case 0x38: SHRA_uint16(c); break;
-            }
-         } OP_EPILOGUE;
+         OP( 0xc0, i_rotshft_bd8 ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, FETCH & 0x1f); PutbackRMByte(ModRM,(uint8)dst); CLKM(5,3); } OP_EPILOGUE;
+         OP( 0xc1, i_rotshft_wd8 ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, FETCH & 0x1f); PutbackRMWord(ModRM,(uint16)dst); CLKM(5,3); } OP_EPILOGUE;
 
          OP( 0xc2, i_ret_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); I.regs.w[SP]+=count; CLK(6);  } OP_EPILOGUE;
          OP( 0xc3, i_ret      ) { POP(I.pc); CLK(6);  } OP_EPILOGUE;
-         OP( 0xc4, i_les_dw   ) { GetModRM; uint16 tmp = GetRMWord(ModRM); RegWord(ModRM)=tmp; I.sregs[DS1] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
-         OP( 0xc5, i_lds_dw   ) { GetModRM; uint16 tmp = GetRMWord(ModRM); RegWord(ModRM)=tmp; I.sregs[DS0] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
+         OP( 0xc4, i_les_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS1] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
+         OP( 0xc5, i_lds_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS0] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
          OP( 0xc6, i_mov_bd8  ) { GetModRM; PutImmRMByte(ModRM); CLK(1); } OP_EPILOGUE;
          OP( 0xc7, i_mov_wd16 ) { GetModRM; PutImmRMWord(ModRM); CLK(1); } OP_EPILOGUE;
 
          /* NEC calls it "PREPARE" */
          OP( 0xc8, i_enter ) {
             uint32 nb = FETCH;
-            uint32 i,level;
+            uint32 i, level, frame;
 
             CLK(19);
             nb += FETCH << 8;
@@ -1304,14 +1533,18 @@ dispatch:
             level &= 0x1F; /* Only lower 5 bits are valid on V30MZ */
 
             PUSH(I.regs.w[BP]);
-            I.regs.w[BP]=I.regs.w[SP];
-            I.regs.w[SP] -= nb;
+            frame = I.regs.w[SP];
+
+            /* Copy the frame pointers that the calling frame holds */
             for (i=1;i<level;i++) {
-               uint32 tmp = GetMemW(SS,I.regs.w[BP]-i*2);
+               uint32 tmp = GetMemW(SS,(uint16)(I.regs.w[BP]-i*2));
                PUSH(tmp);
                CLK(4);
             }
-            if (level) PUSH(I.regs.w[BP]);
+            if (level) PUSH(frame);
+
+            I.regs.w[BP]  = frame;
+            I.regs.w[SP] -= nb;
          } OP_EPILOGUE;
 
          OP( 0xc9, i_leave ) {
@@ -1327,77 +1560,40 @@ dispatch:
          OP( 0xce, i_into      ) { if (FLAG_O) { nec_interrupt(4); CLK(13); } else CLK(6); } OP_EPILOGUE;
          OP( 0xcf, i_iret      ) { POP(I.pc); POP(I.sregs[PS]); i_real_popf(); CLK(10);  } OP_EPILOGUE;
 
-         OP( 0xd0, i_rotshft_b ) {
-            uint32 src, dst; GetModRM; src = (uint32)GetRMByte(ModRM); dst=src;
-            CLKM(3,1);
-            switch (ModRM & 0x38) {
-               case 0x00: ROL_uint8;  PutbackRMByte(ModRM,(uint8)dst); I.OverVal = (src^dst)&0x80; break;
-               case 0x08: ROR_uint8;  PutbackRMByte(ModRM,(uint8)dst); I.OverVal = (src^dst)&0x80; break;
-               case 0x10: ROLC_uint8; PutbackRMByte(ModRM,(uint8)dst); I.OverVal = (src^dst)&0x80; break;
-               case 0x18: RORC_uint8; PutbackRMByte(ModRM,(uint8)dst); I.OverVal = (src^dst)&0x80; break;
-               case 0x20: SHL_uint8(1); I.OverVal = (src^dst)&0x80;I.AuxVal = 1; break;
-               case 0x28: SHR_uint8(1); I.OverVal = (src^dst)&0x80;I.AuxVal = 1; break;
-               case 0x30:  break;
-               case 0x38: SHRA_uint8(1); I.OverVal = 0; break;
+         OP( 0xd0, i_rotshft_b ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, 1); PutbackRMByte(ModRM,(uint8)dst); CLKM(3,1); } OP_EPILOGUE;
+         OP( 0xd1, i_rotshft_w ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, 1); PutbackRMWord(ModRM,(uint16)dst); CLKM(3,1); } OP_EPILOGUE;
+         OP( 0xd2, i_rotshft_bcl ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, I.regs.b[CL] & 0x1f); PutbackRMByte(ModRM,(uint8)dst); CLKM(5,3); } OP_EPILOGUE;
+         OP( 0xd3, i_rotshft_wcl ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, I.regs.b[CL] & 0x1f); PutbackRMWord(ModRM,(uint16)dst); CLKM(5,3); } OP_EPILOGUE;
+
+         /* Unlike other NEC CPUs, the V30MZ does not ignore the base operand */
+         OP( 0xd4, i_aam    ) {
+            uint8 base = FETCH;
+            uint8 val  = I.regs.b[AL];
+
+            CLK(17);
+            if(base)
+            {
+               I.regs.b[AH] = val / base;
+               I.regs.b[AL] = val % base;
+               I.CarryVal   = I.OverVal = I.AuxVal = 0;
+               SetSZPF_Byte(I.regs.b[AL]);
+            }
+            else
+            {
+               SetMulDivFlags(MulOver8, val < 0x40);
+               nec_interrupt(0);
             }
          } OP_EPILOGUE;
+         OP( 0xd5, i_aad    ) {
+            uint32 src = I.regs.b[AH] * FETCH;
+            uint32 dst = I.regs.b[AL];
 
-         OP( 0xd1, i_rotshft_w ) {
-            uint32 src, dst; GetModRM; src = (uint32)GetRMWord(ModRM); dst=src;
-            CLKM(3,1);
-            switch (ModRM & 0x38) {
-               case 0x00: ROL_uint16;  PutbackRMWord(ModRM,(uint16)dst); I.OverVal = (src^dst)&0x8000; break;
-               case 0x08: ROR_uint16;  PutbackRMWord(ModRM,(uint16)dst); I.OverVal = (src^dst)&0x8000; break;
-               case 0x10: ROLC_uint16; PutbackRMWord(ModRM,(uint16)dst); I.OverVal = (src^dst)&0x8000; break;
-               case 0x18: RORC_uint16; PutbackRMWord(ModRM,(uint16)dst); I.OverVal = (src^dst)&0x8000; break;
-               case 0x20: SHL_uint16(1); I.AuxVal = 1;I.OverVal = (src^dst)&0x8000;  break;
-               case 0x28: SHR_uint16(1); I.AuxVal = 1;I.OverVal = (src^dst)&0x8000;  break;
-               case 0x30: break;
-               case 0x38: SHRA_uint16(1); I.AuxVal = 1;I.OverVal = 0; break;
-            }
+            MulOver16  = src >= 0x8000;
+            src       &= 0xff;
+            ADDB;
+            I.regs.w[AW] = dst;
+            CLK(6);
          } OP_EPILOGUE;
-
-         OP( 0xd2, i_rotshft_bcl ) {
-            uint32 src, dst; uint8 c; GetModRM; src = (uint32)GetRMByte(ModRM); dst=src;
-            c=I.regs.b[CL];
-            CLKM(5,3);
-            c&=0x1f;
-            if (c) switch (ModRM & 0x38) {
-               case 0x00: do { ROL_uint8;  c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x08: do { ROR_uint8;  c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x10: do { ROLC_uint8; c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x18: do { RORC_uint8; c--; } while (c>0); PutbackRMByte(ModRM,(uint8)dst); break;
-               case 0x20: SHL_uint8(c);	I.AuxVal = 1; break;
-               case 0x28: SHR_uint8(c); I.AuxVal = 1;break;
-               case 0x30: break;
-               case 0x38: SHRA_uint8(c); break;
-            }
-         } OP_EPILOGUE;
-
-         OP( 0xd3, i_rotshft_wcl ) {
-            uint32 src, dst; uint8 c; GetModRM; src = (uint32)GetRMWord(ModRM); dst=src;
-            c=I.regs.b[CL];
-            c&=0x1f;
-            CLKM(5,3);
-            if (c) switch (ModRM & 0x38) {
-               case 0x00: do { ROL_uint16;  c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x08: do { ROR_uint16;  c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x10: do { ROLC_uint16; c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x18: do { RORC_uint16; c--; } while (c>0); PutbackRMWord(ModRM,(uint16)dst); break;
-               case 0x20: SHL_uint16(c);	I.AuxVal = 1; break;
-               case 0x28: SHR_uint16(c);	I.AuxVal = 1; break;
-               case 0x30: break;
-               case 0x38: SHRA_uint16(c); break;
-            }
-         } OP_EPILOGUE;
-
-         /* Warning: Do not modify this code, or everything
-          * will break
-          * (ignore any "variable 'mult' set but not used"
-          * compiler warnings; 'FETCH' is a non-trivial
-          * macro, and is absolutely required) */
-         OP( 0xd4, i_aam    ) { /* V30MZ consumes but ignores the base operand, always base 10 */ (void)FETCH; I.regs.b[AH] = I.regs.b[AL] / 10; I.regs.b[AL] %= 10; SetSZPF_Word(I.regs.w[AW]); CLK(17); } OP_EPILOGUE;
-         OP( 0xd5, i_aad    ) { /* V30MZ consumes but ignores the base operand, always base 10 */ (void)FETCH; I.regs.b[AL] = I.regs.b[AH] * 10 + I.regs.b[AL]; I.regs.b[AH] = 0; SetSZPF_Byte(I.regs.b[AL]); CLK(6); } OP_EPILOGUE;
          OP( 0xd6, i_setalc ) { I.regs.b[AL] = (CF)?0xff:0x00; CLK(3);  } OP_EPILOGUE;
          OP( 0xd7, i_trans  ) { uint32 dest = (I.regs.w[BW]+I.regs.b[AL])&0xffff; I.regs.b[AL] = GetMemB(DS0, dest); CLK(5); } OP_EPILOGUE;
 
@@ -1450,32 +1646,32 @@ dispatch:
          OP( 0xf4, i_hlt ) { InHLT = true; CheckInHLT(); } OP_EPILOGUE;
 
          OP( 0xf5, i_cmc ) { I.CarryVal = !CF; CLK(4); } OP_EPILOGUE;
-         OP( 0xf6, i_f6pre ) { uint32 tmp; uint32 uresult,uresult2; int32 result,result2;
+         OP( 0xf6, i_f6pre ) { uint32 tmp;
             GetModRM; tmp = GetRMByte(ModRM);
             switch (ModRM & 0x38) {
                case 0x00: tmp &= FETCH; I.CarryVal = I.OverVal = I.AuxVal=0; SetSZPF_Byte(tmp); CLKM(2,1); break; /* TEST */
                case 0x08:  break;
                case 0x10: PutbackRMByte(ModRM,~tmp); CLKM(3,1); break; /* NOT */
 
-               case 0x18: I.CarryVal=(tmp!=0);tmp=(~tmp)+1; SetSZPF_Byte(tmp); PutbackRMByte(ModRM,tmp&0xff); CLKM(3,1); break; /* NEG */
-               case 0x20: uresult = I.regs.b[AL]*tmp; I.regs.w[AW]=(uint16)uresult; I.CarryVal=I.OverVal=(I.regs.b[AH]!=0); CLKM(4,3); break; /* MULU */
-               case 0x28: result = (int16)((int8)I.regs.b[AL])*(int16)((int8)tmp); I.regs.w[AW]=(uint16)result; I.CarryVal=I.OverVal=(I.regs.b[AH]!=0); CLKM(4,3); break; /* MUL */
-               case 0x30: if (tmp) { DIVUB; } else nec_interrupt(0); CLKM(16,15); break;
-               case 0x38: if (tmp) { DIVB;  } else nec_interrupt(0); CLKM(18,17); break;
+               case 0x18: { uint32 src = tmp, dst = 0; SUBB; PutbackRMByte(ModRM,(uint8)dst); } CLKM(3,1); break; /* NEG */
+               case 0x20: I.regs.w[AW] = Mul8(I.regs.b[AL], tmp, false); CLKM(4,3); break; /* MULU */
+               case 0x28: I.regs.w[AW] = Mul8(I.regs.b[AL], tmp, true); CLKM(4,3); break; /* MUL */
+               case 0x30: if(!Div8(tmp, false)) nec_interrupt(0); CLKM(16,15); break;
+               case 0x38: if(!Div8(tmp, true)) nec_interrupt(0); CLKM(18,17); break;
             }
          } OP_EPILOGUE;
 
-         OP( 0xf7, i_f7pre   ) { uint32 tmp,tmp2; uint32 uresult,uresult2; int32 result,result2;
+         OP( 0xf7, i_f7pre   ) { uint32 tmp,tmp2;
             GetModRM; tmp = GetRMWord(ModRM);
             switch (ModRM & 0x38) {
                case 0x00: FETCHuint16(tmp2); tmp &= tmp2; I.CarryVal = I.OverVal = I.AuxVal=0; SetSZPF_Word(tmp); CLKM(2,1); break; /* TEST */
                case 0x08: break;
                case 0x10: PutbackRMWord(ModRM,~tmp); CLKM(3,1); break; /* NOT */
-               case 0x18: I.CarryVal=(tmp!=0); tmp=(~tmp)+1; SetSZPF_Word(tmp); PutbackRMWord(ModRM,tmp&0xffff); CLKM(3,1); break; /* NEG */
-               case 0x20: uresult = I.regs.w[AW]*tmp; I.regs.w[AW]=uresult&0xffff; I.regs.w[DW]=((uint32)uresult)>>16; I.CarryVal=I.OverVal=(I.regs.w[DW]!=0); CLKM(4,3); break; /* MULU */
-               case 0x28: result = (int32)((int16)I.regs.w[AW])*(int32)((int16)tmp); I.regs.w[AW]=result&0xffff; I.regs.w[DW]=result>>16; I.CarryVal=I.OverVal=(I.regs.w[DW]!=0); CLKM(4,3); break; /* MUL */
-               case 0x30: if (tmp) { DIVUW; } else nec_interrupt(0); CLKM(24,23); break;
-               case 0x38: if (tmp) { DIVW;  } else nec_interrupt(0); CLKM(25,24); break;
+               case 0x18: { uint32 src = tmp, dst = 0; SUBW; PutbackRMWord(ModRM,(uint16)dst); } CLKM(3,1); break; /* NEG */
+               case 0x20: tmp = Mul16(I.regs.w[AW], tmp, false); I.regs.w[AW] = tmp; I.regs.w[DW] = tmp >> 16; CLKM(4,3); break; /* MULU */
+               case 0x28: tmp = Mul16(I.regs.w[AW], tmp, true); I.regs.w[AW] = tmp; I.regs.w[DW] = tmp >> 16; CLKM(4,3); break; /* MUL */
+               case 0x30: if(!Div16(tmp, false)) nec_interrupt(0); CLKM(24,23); break;
+               case 0x38: if(!Div16(tmp, true)) nec_interrupt(0); CLKM(25,24); break;
             }
          } OP_EPILOGUE;
 
@@ -1485,24 +1681,15 @@ dispatch:
          OP( 0xfb, i_ei    ) { SetIF(1);		CLK(4);	} OP_EPILOGUE;
          OP( 0xfc, i_cld   ) { SetDF(0);		CLK(4);	} OP_EPILOGUE;
          OP( 0xfd, i_std   ) { SetDF(1);		CLK(4);	} OP_EPILOGUE;
-         OP( 0xfe, i_fepre ) { uint32 tmp, tmp1; GetModRM; tmp=GetRMByte(ModRM);
+         OP( 0xfe, i_fepre ) { uint32 tmp, tmp1; GetModRM;
             switch(ModRM & 0x38) {
-               case 0x00: tmp1 = tmp+1; I.OverVal = (tmp==0x7f); SetAF(tmp1,tmp,1); SetSZPF_Byte(tmp1); PutbackRMByte(ModRM,(uint8)tmp1); CLKM(3,1); break; /* INC */
-               case 0x08: tmp1 = tmp-1; I.OverVal = (tmp==0x80); SetAF(tmp1,tmp,1); SetSZPF_Byte(tmp1); PutbackRMByte(ModRM,(uint8)tmp1); CLKM(3,1); break; /* DEC */
+               case 0x00: tmp=GetRMByte(ModRM); tmp1 = tmp+1; I.OverVal = (tmp==0x7f); SetAF(tmp1,tmp,1); SetSZPF_Byte(tmp1); PutbackRMByte(ModRM,(uint8)tmp1); CLKM(3,1); break; /* INC */
+               case 0x08: tmp=GetRMByte(ModRM); tmp1 = tmp-1; I.OverVal = (tmp==0x80); SetAF(tmp1,tmp,1); SetSZPF_Byte(tmp1); PutbackRMByte(ModRM,(uint8)tmp1); CLKM(3,1); break; /* DEC */
+               default: DoGroupFF(ModRM); break;
             }
          } OP_EPILOGUE;
 
-         OP( 0xff, i_ffpre ) { uint32 tmp, tmp1; GetModRM; tmp=GetRMWord(ModRM);
-            switch(ModRM & 0x38) {
-               case 0x00: tmp1 = tmp+1; I.OverVal = (tmp==0x7fff); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* INC */
-               case 0x08: tmp1 = tmp-1; I.OverVal = (tmp==0x8000); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* DEC */
-               case 0x10: PUSH(I.pc);	I.pc = (uint16)tmp; CLKM(6,5); break; /* CALL */
-               case 0x18: tmp1 = I.sregs[PS]; I.sregs[PS] = GetnextRMWord; PUSH(tmp1); PUSH(I.pc); I.pc = tmp; CLKM(12,1); break; /* CALL FAR */
-               case 0x20: I.pc = tmp; CLKM(5,4); break; /* JMP */
-               case 0x28: I.pc = tmp; I.sregs[PS] = GetnextRMWord; CLKM(10,1); break; /* JMP FAR */
-               case 0x30: PUSH(tmp); CLKM(2,1); break;
-            }
-         } OP_EPILOGUE;
+         OP( 0xff, i_ffpre ) { GetModRM; DoGroupFF(ModRM); } OP_EPILOGUE;
    } /* End switch statement */
 
    seg_prefix = false;
@@ -1618,7 +1805,8 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
       SFEND
    };
 
-   PSW = CompressFlags();
+   /* The multiplier's flags go in bits of the PSW that have a fixed value */
+   PSW = (CompressFlags() & ~0x0028) | (MulOver8 << 3) | (MulOver16 << 5);
 
    ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false);
 
@@ -1629,7 +1817,11 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
       return 0;
 
    if(load)
+   {
       ExpandFlags(PSW);
+      MulOver8  = (PSW >> 3) & 1;
+      MulOver16 = (PSW >> 5) & 1;
+   }
 
    return 1;
 }
