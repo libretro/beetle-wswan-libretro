@@ -1255,6 +1255,41 @@ static void test_windows(void)
    }
 }
 
+/* Writes the sprite table on line 143, and turns off the display or sound */
+static void test_display_off(void)
+{
+   int i;
+
+   for (i = 0; i < 2; i++)
+   {
+      unsigned pos = begin_program();
+
+      pos = emit(pos, "\xBF\x10\x20\xB9\x10\x00\xB0\xFF\xF3\xAA", 10); /* tile 1 = FF */
+      pos = emit_out(pos, 0x1C, 0xF0);
+      pos = emit_out(pos, 0x1D, 0x0F);
+      pos = emit_out(pos, 0x30, 0x00); /* tile 0 does not show */
+      pos = emit_out(pos, 0x31, 0x10);
+      pos = emit_out(pos, 0x04, 0x04);
+      pos = emit_out(pos, 0x06, 1);
+      pos = emit_out(pos, 0x14, i);
+      pos = emit_out(pos, 0x91, i);
+      pos = emit_out(pos, 0x00, 0x04);
+      pos = emit_out(pos, 0x6A, 0x80);
+      pos = emit_out(pos, 0x65, 0x40);
+      pos = emit_wait_line(pos, 143);
+      pos = emit(pos, "\xC7\x06\x00\x08\x01\x00", 6);
+      pos = emit_wait_line(pos, 145);
+      pos = emit(pos, "\xC7\x06\x00\x08\x00\x00", 6);
+      emit(pos, "\xEB\xFE", 2);
+      start();
+      run(1); /* Two frames with the 60Hz option, the first one skipped */
+      check((screen[0] != screen[100 * 224]) == i, i
+            ? "the sprite table is copied on line 144" : "nothing shows with the display off");
+      check((out.peak[0] > 1000) == i, i ? "sound plays when it is on" : "sound can be turned off");
+      stop();
+   }
+}
+
 /* Reads back what is played */
 static void test_sound_output(void)
 {
@@ -1358,6 +1393,7 @@ int main(void)
    test_rtc();
    test_sprite_limit();
    test_windows();
+   test_display_off();
    test_sound_output();
    test_sweep();
    test_input_lag();

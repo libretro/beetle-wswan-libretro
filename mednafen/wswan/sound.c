@@ -99,10 +99,13 @@ static void ResetDACLevels(void)
     sample_cache[ch][1] = (voice_volume & 1) ? sample : (voice_volume & 2) ? half : 0; \
    }
 
+/* All bits set if either the speaker or the headphones are on */
+#define AUDIBLE ((output_control & 0x09) ? ~(int32)0 : 0)
+
 /* Most steps through a waveform repeat the previous level */
 #define SYNCSAMPLE(wt)	\
    {	\
-    int32 left = sample_cache[ch][0], right = sample_cache[ch][1];	\
+    int32 left = sample_cache[ch][0] & audible, right = sample_cache[ch][1] & audible;	\
     if(left != last_val[ch][0])	\
        Blip_Synth_offset(&WaveSynth, wt, left - last_val[ch][0], &sbuf[0]);	\
     if(right != last_val[ch][1])	\
@@ -124,6 +127,7 @@ static void SetPeriod(unsigned ch, unsigned value)
 void WSwan_SoundUpdate(void)
 {
    unsigned int ch;
+   const int32 audible = AUDIBLE;
    uint32 now     = v30mz_system_time;
    int32 run_time = now - last_ts;
 
@@ -251,8 +255,8 @@ void WSwan_SoundUpdate(void)
 
    {
       /* In 11 bits */
-      int32 left  = (HVoiceCtrl & 0x80) ? (HVoiceOutput[0] >> 5) : 0;
-      int32 right = (HVoiceCtrl & 0x80) ? (HVoiceOutput[1] >> 5) : 0;
+      int32 left  = (HVoiceCtrl & 0x80) ? (HVoiceOutput[0] >> 5) & audible : 0;
+      int32 right = (HVoiceCtrl & 0x80) ? (HVoiceOutput[1] >> 5) & audible : 0;
 
       if(left != last_hv_val[0])
          Blip_Synth_offset(&WaveSynth, now, left - last_hv_val[0], &sbuf[0]);
@@ -267,6 +271,7 @@ void WSwan_SoundUpdate(void)
 /* Volumes and the like do not wait for the next step */
 static void UpdateLevels(void)
 {
+   const int32 audible = AUDIBLE;
    unsigned ch;
 
    for(ch = 0; ch < 4; ch++)
@@ -408,7 +413,7 @@ void WSwan_SoundWrite(uint32 A, uint8 V)
    }
    WSwan_SoundUpdate();
 
-   if((A >= 0x88 && A <= 0x8B) || (A >= 0x8E && A <= 0x90))
+   if((A >= 0x88 && A <= 0x8B) || (A >= 0x8E && A <= 0x91))
       UpdateLevels();
 }
 

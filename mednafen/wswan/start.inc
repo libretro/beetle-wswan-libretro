@@ -155,7 +155,7 @@ const uint8 startio[256]={
 0x00,/* 8e */
 0x00,/* 8f */
 0x00,/* 90 */
-0x00,/* 91 */
+0x09,/* 91: 0 at power on, but not everything enables it */
 0x00,/* 92 */
 0x00,/* 93 */
 0x00,/* 94 */
