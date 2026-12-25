@@ -59,8 +59,8 @@ static uint8 LineCompare;
 static uint8 SPRBase;
 static uint8 SpriteStart, SpriteCount;
 static uint8 FGBGLoc;
-static uint8 FGx0, FGy0, FGx1, FGy1;
-static uint8 SPRx0, SPRy0, SPRx1, SPRy1;
+static uint8 FGWindow[4];            /* x0, y0, x1, y1, inclusive */
+static uint8 SPRWindow[4];
 
 static uint8 BGXScroll, BGYScroll;
 static uint8 FGXScroll, FGYScroll;
@@ -228,14 +228,14 @@ void WSwan_GfxWrite(uint32 A, uint8 V)
       case 0x05: SpriteStart = V & 0x7F; break;
       case 0x06: SpriteCount = V; break;
       case 0x07: FGBGLoc = V; break;
-      case 0x08: FGx0 = V; break;
-      case 0x09: FGy0 = V; break;
-      case 0x0A: FGx1 = V; break;
-      case 0x0B: FGy1 = V; break;
-      case 0x0C: SPRx0 = V; break;
-      case 0x0D: SPRy0 = V; break;
-      case 0x0E: SPRx1 = V; break;
-      case 0x0F: SPRy1 = V; break;
+      case 0x08: FGWindow[0] = V; break;
+      case 0x09: FGWindow[1] = V; break;
+      case 0x0A: FGWindow[2] = V; break;
+      case 0x0B: FGWindow[3] = V; break;
+      case 0x0C: SPRWindow[0] = V; break;
+      case 0x0D: SPRWindow[1] = V; break;
+      case 0x0E: SPRWindow[2] = V; break;
+      case 0x0F: SPRWindow[3] = V; break;
       case 0x10: BGXScroll = V; break;
       case 0x11: BGYScroll = V; break;
       case 0x12: FGXScroll = V; break;
@@ -292,14 +292,14 @@ uint8 WSwan_GfxRead(uint32 A)
       case 0x05: return(SpriteStart);
       case 0x06: return(SpriteCount);
       case 0x07: return(FGBGLoc & (wsVMode ? 0xFF : 0x77));
-      case 0x08: return(FGx0);
-      case 0x09: return(FGy0);
-      case 0x0A: return(FGx1);
-      case 0x0B: return(FGy1);
-      case 0x0C: return(SPRx0);
-      case 0x0D: return(SPRy0);
-      case 0x0E: return(SPRx1);
-      case 0x0F: return(SPRy1);
+      case 0x08: return(FGWindow[0]);
+      case 0x09: return(FGWindow[1]);
+      case 0x0A: return(FGWindow[2]);
+      case 0x0B: return(FGWindow[3]);
+      case 0x0C: return(SPRWindow[0]);
+      case 0x0D: return(SPRWindow[1]);
+      case 0x0E: return(SPRWindow[2]);
+      case 0x0F: return(SPRWindow[3]);
       case 0x10: return(BGXScroll);
       case 0x11: return(BGYScroll);
       case 0x12: return(FGXScroll);
@@ -361,15 +361,34 @@ static INLINE uint64 TilePixels(uint64 tile, uint32 palette)
 /* Color 0 is only solid in the first half of the 2bpp palettes */
 #define SOLID(palette) (!(wsVMode & 2) && !((palette) & 4))
 
-/* Selects the pixels where a layer with a window is drawn */
-static void MakeWindow(uint8 *window, int x0, int x1, bool in_y, bool outside)
+/* Selects the pixels of the line within a window, or those that are not. If
+ * the corners are swapped, nothing is within it, but what is between them does
+ * not count as outside either. window has the corners x0, y0, x1 and y1. */
+static void MakeWindow(uint8 *mask, const uint8 *window, bool outside)
 {
-   memset(window, outside ? 0xFF : 0, LINE_SIZE);
+   int x0 = window[0], y0 = window[1];
+   int x1 = window[2], y1 = window[3];
+
+   if(outside)
+   {
+      if(x0 > x1)
+      {
+         x0 = window[2];
+         x1 = window[0];
+      }
+      if(y0 > y1)
+      {
+         y0 = window[3];
+         y1 = window[1];
+      }
+   }
+
+   memset(mask, outside ? 0xFF : 0, LINE_SIZE);
 
    if(x1 > 223)
       x1 = 223;
-   if(in_y && x0 <= x1)
-      memset(window + LINE_START + x0, outside ? 0 : 0xFF, x1 - x0 + 1);
+   if(wsLine >= y0 && wsLine <= y1 && x0 <= x1)
+      memset(mask + LINE_START + x0, outside ? 0 : 0xFF, x1 - x0 + 1);
 }
 
 /* window and drawn may be NULL. The latter receives the mask of the pixels
@@ -441,11 +460,13 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
 {
    unsigned i;
    bool windowed = (DispControl & 0x08) != 0;
-   uint8 window[LINE_SIZE];
+   uint8 window[2][LINE_SIZE]; /* For sprites inside and outside of it */
 
    if(windowed)
-      MakeWindow(window, SPRx0, SPRx1,
-            wsLine >= SPRy0 && wsLine <= SPRy1, false);
+   {
+      MakeWindow(window[0], SPRWindow, false);
+      MakeWindow(window[1], SPRWindow, true);
+   }
 
    for(i = LineSpriteCount[wsLine]; i-- > 0; )
    {
@@ -479,8 +500,8 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
 
       if(windowed)
       {
-         memcpy(&pixels, window + xs, 8);
-         mask &= (attr & 0x10) ? ~pixels : pixels;
+         memcpy(&pixels, window[(attr >> 4) & 1] + xs, 8);
+         mask &= pixels;
       }
 
       memcpy(&pixels, line + xs, 8);
@@ -495,7 +516,8 @@ static void wsScanline(uint16 *target, int step, int depth)
    uint8 foreground[LINE_SIZE];
    const uint8 *in      = line + LINE_START;
    const uint32 *colors = wsVMode ? ColorMapC : ColorMapG;
-   bool sprites         = (DispControl & 0x04) != 0;
+   uint8 layers         = (LCDControl & 0x01) ? DispControl : 0; /* None if it is off */
+   bool sprites         = (layers & 0x04) != 0;
    uint32 maps          = FGBGLoc & (wsVMode ? 0xFF : 0x77);
    unsigned x;
 
@@ -510,19 +532,17 @@ static void wsScanline(uint16 *target, int step, int depth)
    if(sprites)
       memset(foreground, 0, sizeof(foreground));
 
-   if(DispControl & 0x01)
+   if(layers & 0x01)
       DrawLayer(line, maps & 0xF, BGXScroll, BGYScroll, NULL, NULL);
 
-   /* Bits 4 and 5 select no window (0), drawing inside it (2) or outside of
-    * it (3). Nothing is drawn with 1. */
-   if((DispControl & 0x02) && (DispControl & 0x30) != 0x10)
+   /* Bit 5 enables the window, bit 4 draws outside of it */
+   if(layers & 0x02)
    {
       uint8 window[LINE_SIZE];
       bool windowed = (DispControl & 0x20) != 0;
 
       if(windowed)
-         MakeWindow(window, FGx0, FGx1,
-               wsLine >= FGy0 && wsLine <= FGy1, (DispControl & 0x10) != 0);
+         MakeWindow(window, FGWindow, (DispControl & 0x10) != 0);
 
       DrawLayer(line, maps >> 4, FGXScroll, FGYScroll,
             windowed ? window : NULL, sprites ? foreground : NULL);
@@ -603,6 +623,23 @@ static bool TimerStep(uint16 *counter, uint16 timer_period, uint8 timer_control)
    return !next;
 }
 
+/* Takes a copy of the sprite table for the next frame */
+static void CopySprites(void)
+{
+   /* The table has 128 entries, after which it starts over */
+   const uint8 *table = &wsRAM[(SPRBase & (wsVMode ? 0x3F : 0x1F)) << 9];
+   unsigned first     = SpriteStart & 0x7F;
+   unsigned count     = (SpriteCount > 0x80) ? 0x80 : SpriteCount;
+   unsigned upper     = (count > 0x80 - first) ? 0x80 - first : count;
+
+   FrameWhichActive   = !FrameWhichActive;
+   LineSpritesValid   = false;
+
+   SpriteCountCache[FrameWhichActive] = count;
+   memcpy(SpriteTable[FrameWhichActive][0], table + (first << 2), upper << 2);
+   memcpy(SpriteTable[FrameWhichActive][upper & 0x7F], table, (count - upper) << 2);
+}
+
 /* Interrupts come as the line counter changes, 32 cycles before the rest */
 static void BeginLine(void)
 {
@@ -614,6 +651,7 @@ static void BeginLine(void)
 
    if(wsLine == 144)
    {
+      CopySprites();
       WSwan_Interrupt(WSINT_VBLANK);
       if(TimerStep(&VBCounter, VBTimerPeriod, BTimerControl >> 2))
          WSwan_Interrupt(WSINT_VBLANK_TIMER);
@@ -637,35 +675,6 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 
    Comm_Process();
    WSwan_CheckSoundDMA();
-
-   /* Update sprite data table
-    * Note: it's at 142 actually 
-    * but it doesn't "update" until next frame */
-   if(wsLine == 142)
-   {
-      const uint8 *table;
-      unsigned first, count, upper;
-
-      SpriteCountCache[!FrameWhichActive] = SpriteCount;
-
-      if(SpriteCountCache[!FrameWhichActive] > 0x80)
-         SpriteCountCache[!FrameWhichActive] = 0x80;
-
-      /* The table has 128 entries, after which it starts over */
-      first = SpriteStart & 0x7F;
-      count = SpriteCountCache[!FrameWhichActive];
-      upper = (count > 0x80 - first) ? 0x80 - first : count;
-      table = &wsRAM[(SPRBase & (wsVMode ? 0x3F : 0x1F)) << 9];
-
-      memcpy(SpriteTable[!FrameWhichActive][0], table + (first << 2), upper << 2);
-      memcpy(SpriteTable[!FrameWhichActive][upper & 0x7F], table, (count - upper) << 2);
-   }
-
-   else if(wsLine == 144)
-   {
-      FrameWhichActive = !FrameWhichActive;
-      LineSpritesValid = false;
-   }
 
    Comm_Execute(128);
    WSwan_CheckSoundDMA();
@@ -772,14 +781,14 @@ void WSwan_GfxReset(void)
    SpriteCount = 0;
    FGBGLoc = 0;
 
-   FGx0 = 0;
-   FGy0 = 0;
-   FGx1 = 0;
-   FGy1 = 0;
-   SPRx0 = 0;
-   SPRy0 = 0;
-   SPRx1 = 0;
-   SPRy1 = 0;
+   FGWindow[0] = 0;
+   FGWindow[1] = 0;
+   FGWindow[2] = 0;
+   FGWindow[3] = 0;
+   SPRWindow[0] = 0;
+   SPRWindow[1] = 0;
+   SPRWindow[2] = 0;
+   SPRWindow[3] = 0;
 
    BGXScroll = BGYScroll = 0;
    FGXScroll = FGYScroll = 0;
@@ -825,16 +834,16 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
       SFVAR(SpriteStart),
       SFVAR(SpriteCount),
       SFVAR(FGBGLoc),
-      SFVAR(FGx0),
-      SFVAR(FGy0),
-      SFVAR(FGx1),
-      SFVAR(FGy1),
+      SFVARN(FGWindow[0], "FGx0"),
+      SFVARN(FGWindow[1], "FGy0"),
+      SFVARN(FGWindow[2], "FGx1"),
+      SFVARN(FGWindow[3], "FGy1"),
 
-      SFVAR(SPRx0),
-      SFVAR(SPRy0),
+      SFVARN(SPRWindow[0], "SPRx0"),
+      SFVARN(SPRWindow[1], "SPRy0"),
 
-      SFVAR(SPRx1),
-      SFVAR(SPRy1),
+      SFVARN(SPRWindow[2], "SPRx1"),
+      SFVARN(SPRWindow[3], "SPRy1"),
 
       SFVAR(BGXScroll),
       SFVAR(BGYScroll),

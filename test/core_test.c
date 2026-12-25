@@ -1194,6 +1194,67 @@ static void test_sprite_limit(void)
    }
 }
 
+/* The first line of a screen where the layer that window belongs to is solid,
+ * with the corners of the window at ports from port on. Returns whether
+ * column x shows the layer. */
+static int window_shows(int sprites, int control, const unsigned char *window, int x)
+{
+   int i, shown;
+   unsigned pos = begin_program();
+
+   pos = emit(pos, "\xBF\x10\x20\xB9\x10\x00\xB0\xFF\xF3\xAA", 10); /* tile 1 = FF */
+   if (sprites) /* 28 from 0800 on, all for the outside of the window */
+      for (i = 0; i < 28; i++)
+      {
+         pos        = emit(pos, "\xC7\x06", 2);
+         rom[pos++] = (unsigned char)(i * 4);
+         pos        = emit(pos, "\x08\x01\x10\xC7\x06", 5);
+         rom[pos++] = (unsigned char)(i * 4 + 2);
+         pos        = emit(pos, "\x08\x00", 2);
+         rom[pos++] = (unsigned char)(i * 8);
+      }
+   else /* di = 800, cx = 80, ax = 1, rep stosw: the first 32 lines */
+      pos = emit(pos, "\xBF\x00\x08\xB9\x80\x00\xB8\x01\x00\xF3\xAB", 11);
+   pos = emit_out(pos, 0x1C, 0xF0);
+   pos = emit_out(pos, 0x1D, 0x0F);
+   pos = emit_out(pos, 0x21, 0x10);
+   pos = emit_out(pos, 0x31, 0x10);
+   pos = emit_out(pos, 0x04, 0x04);
+   pos = emit_out(pos, 0x06, 28);
+   pos = emit_out(pos, 0x07, 0x10);
+   for (i = 0; i < 4; i++)
+      pos = emit_out(pos, (sprites ? 0x0C : 0x08) + i, window[i]);
+   pos   = emit_out(pos, 0x00, control);
+   run_program(pos, 5);
+   shown = screen[x] != screen[100 * 224];
+   stop();
+   return shown;
+}
+
+static void test_windows(void)
+{
+   static const unsigned char window[4]  = { 50, 0, 99, 9 };
+   static const unsigned char swapped[4] = { 99, 9, 50, 0 };
+   int sprites;
+
+   check(window_shows(0, 0x22, window, 50) && window_shows(0, 0x22, window, 99)
+         && !window_shows(0, 0x22, window, 49) && !window_shows(0, 0x22, window, 100),
+         "screen 2 shows inside its window");
+   check(!window_shows(0, 0x22, swapped, 70) && !window_shows(0, 0x22, swapped, 10),
+         "nothing is inside of a window with swapped corners");
+   check(window_shows(0, 0x12, window, 10) && window_shows(0, 0x12, window, 70),
+         "a window that is not enabled has no effect");
+   for (sprites = 0; sprites < 2; sprites++)
+   {
+      int control = sprites ? 0x0C : 0x32;
+      check(!window_shows(sprites, control, window, 50) && !window_shows(sprites, control, window, 99)
+            && window_shows(sprites, control, window, 49) && window_shows(sprites, control, window, 100),
+            sprites ? "sprites show outside of the window" : "screen 2 shows outside of its window");
+      check(!window_shows(sprites, control, swapped, 70) && window_shows(sprites, control, swapped, 10),
+            sprites ? "sprites do not show between swapped corners" : "screen 2 does not show between swapped corners");
+   }
+}
+
 /* Reads back what is played */
 static void test_sound_output(void)
 {
@@ -1296,6 +1357,7 @@ int main(void)
    test_ports();
    test_rtc();
    test_sprite_limit();
+   test_windows();
    test_sound_output();
    test_sweep();
    test_input_lag();
