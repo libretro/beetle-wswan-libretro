@@ -7,13 +7,13 @@
 extern "C" {
 #endif
 
-extern uint8 wsRAM[65536];
-extern uint8 wsEEPROM[2048];
+extern MDFN_HIDDEN uint8 wsRAM[65536];
+extern MDFN_HIDDEN uint8 wsEEPROM[2048];
 /* rom_size bytes, either borrowed or owned by the loader. On WonderWitch
  * WSwan_MemoryInit() replaces the image with a writable copy. */
-extern const uint8 *wsCartROM;
-extern uint32 eeprom_size;
-extern uint8 *wsSRAM;
+extern MDFN_HIDDEN const uint8 *wsCartROM;
+extern MDFN_HIDDEN uint32 eeprom_size;
+extern MDFN_HIDDEN uint8 *wsSRAM;
 
 /* Set wsCartROM and rom_size first. Returns false if out of memory. */
 bool WSwan_MemoryInit(uint32 ssize, bool IsWW);

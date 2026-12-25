@@ -87,7 +87,7 @@ uint8 *WSwan_GetWWSaveBlock(uint32 *size)
    return WW_SaveBlock;
 }
 
-extern uint16 WSButtonStatus;
+extern MDFN_HIDDEN uint16 WSButtonStatus;
 
 static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
 {

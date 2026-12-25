@@ -26,7 +26,7 @@ void WSwan_InterruptWrite(uint32 A, uint8 V);
 uint8 WSwan_InterruptRead(uint32 A);
 /* Set while an enabled interrupt is waiting; WSwan_InterruptCheck() does
  * nothing otherwise. */
-extern bool WSwan_InterruptPending;
+extern MDFN_HIDDEN bool WSwan_InterruptPending;
 void WSwan_InterruptCheck(void);
 int WSwan_InterruptStateAction(StateMem *sm, int load, int data_only);
 void WSwan_InterruptReset(void);

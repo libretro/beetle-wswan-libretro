@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 /* Public variables */
-extern int32 v30mz_ICount;
+extern MDFN_HIDDEN int32 v30mz_ICount;
 
 /* Public functions */
 void v30mz_execute(int cycles);
@@ -35,13 +35,13 @@ unsigned v30mz_get_reg(int regnum);
 
 /* Cycles run since v30mz_rewind(), kept as the end of the cycles handed out,
  * of which v30mz_ICount are left */
-extern uint32 v30mz_budget_end;
+extern MDFN_HIDDEN uint32 v30mz_budget_end;
 #define v30mz_timestamp (v30mz_budget_end - (uint32)v30mz_ICount)
 #define v30mz_rewind()  (v30mz_budget_end = (uint32)v30mz_ICount)
 
 /* Lends the CPU direct read access to 64KB banks. Reads from a bank left
  * NULL go through readmem20. v30mz_init() clears the map. */
-extern const uint8 *v30mz_read_map[16];
+extern MDFN_HIDDEN const uint8 *v30mz_read_map[16];
 
 void v30mz_init(uint8 (*readmem20)(uint32), void (*writemem20)(uint32,uint8), uint8 (*readport)(uint32), void (*writeport)(uint32, uint8));
 void v30mz_set_reg(int, unsigned);

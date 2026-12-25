@@ -23,8 +23,8 @@ enum
 extern "C" {
 #endif
 
-extern          uint32 rom_size;
-extern          int wsc;
+extern MDFN_HIDDEN uint32 rom_size;
+extern MDFN_HIDDEN int wsc;
 
 #ifdef __cplusplus
 }

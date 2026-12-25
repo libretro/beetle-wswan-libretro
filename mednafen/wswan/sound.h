@@ -22,7 +22,7 @@ void WSwan_SoundWrite(uint32, uint8);
 uint8 WSwan_SoundRead(uint32);
 /* Wave table address in units of 64 bytes. WSwan_SoundUpdate() must be
  * called before the table is written to. */
-extern uint8 SampleRAMPos;
+extern MDFN_HIDDEN uint8 SampleRAMPos;
 void WSwan_SoundUpdate(void);
 
 #ifdef __cplusplus
