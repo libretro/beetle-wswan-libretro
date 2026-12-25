@@ -26,7 +26,7 @@
 #include "../state_inline.h"
 
 uint8_t wsEEPROM[2048];
-static uint8_t iEEPROM[0x400];
+static uint8_t iEEPROM[0x800];
 static const uint8_t iEEPROM_Init[0x400] = 
 {
    255,255,255,255,255,255,192,255,0,0,0,0,
@@ -117,96 +117,148 @@ static const uint8_t iEEPROM_Init[0x400] =
    255,255,255,255
 };
 
-static uint8_t iEEPROM_Command, EEPROM_Command;
-static uint16_t iEEPROM_Address, EEPROM_Address;
-
-uint8_t WSwan_EEPROMRead(uint32_t A)
+/* A 93C46 (64 words) or 93C76/93C86 (512/1024 words) serial EEPROM, with the
+ * controller that feeds it from three registers. The console has one, and
+ * some cartridges have one for the save. */
+typedef struct
 {
-   switch(A)
+   uint16_t command;   /* Start bit, two bits of opcode, and address */
+   uint16_t input;     /* To write */
+   uint16_t output;    /* Read last */
+   uint8_t done;       /* A word was read */
+   uint8_t unlocked;   /* Accepts writes */
+   uint8_t protect;    /* The console's owner data is not to be written */
+} eeprom_t;
+
+static eeprom_t iEEP, EEP;
+
+/* What bits 4-7 of the control port start; anything else does nothing */
+enum
+{
+   CONTROL_READ    = 0x10,
+   CONTROL_WRITE   = 0x20,
+   CONTROL_SHORT   = 0x40, /* Commands without data */
+   CONTROL_PROTECT = 0x80  /* Only of the console's own */
+};
+
+#define PROTECTED_FROM 0x30 /* In words */
+
+static uint16_t LoadWord(const uint8_t *mem, uint32_t word)
+{
+   return mem[word * 2] | (mem[word * 2 + 1] << 8);
+}
+
+/* words is a power of two */
+static void StoreWord(const eeprom_t *eep, uint8_t *mem, uint32_t words, uint32_t word, uint16_t V)
+{
+   word &= words - 1;
+   if(eep->protect && word >= PROTECTED_FROM)
+      return;
+   mem[word * 2]     = V & 0xFF;
+   mem[word * 2 + 1] = V >> 8;
+}
+
+static void StoreAll(const eeprom_t *eep, uint8_t *mem, uint32_t words, uint16_t V)
+{
+   uint32_t i;
+   for(i = 0; i < words; i++)
+      StoreWord(eep, mem, words, i, V);
+}
+
+static void Control(eeprom_t *eep, uint8_t *mem, uint32_t words, uint8_t V)
+{
+   /* The start bit tells how long the address is: the console's EEPROM takes
+    * the short commands of a 93C46 in mono mode */
+   unsigned bits    = (eep->command >> 9) ? 10 : 6;
+   uint32_t address = eep->command & ((1U << bits) - 1);
+   unsigned opcode  = 0;
+   unsigned special = address >> (bits - 2);
+
+   if(!words)
    {
-      default:
-         break;
-      case 0xBA:
-         return(iEEPROM[(iEEPROM_Address << 1) & 0x3FF]);
-      case 0xBB:
-         return(iEEPROM[((iEEPROM_Address << 1) | 1) & 0x3FF]);
-      case 0xBC:
-         return(iEEPROM_Address >> 0);
-      case 0xBD:
-         return(iEEPROM_Address >> 8);
-      case 0xBE:
-         if(iEEPROM_Command & 0x20)
-            return iEEPROM_Command|2;
-         if(iEEPROM_Command & 0x10)
-            return iEEPROM_Command|1;
-         return iEEPROM_Command | 3;
-      case 0xC4:
-         if(!eeprom_size)
-            break;
-         return(wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)]);
-      case 0xC5:
-         if(!eeprom_size)
-            break;
-         return(wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)]);
-      case 0xC6:
-         return(EEPROM_Address >> 0);
-      case 0xC7:
-         return(EEPROM_Address >> 8);
-      case 0xC8:
-         if(EEPROM_Command & 0x20)
-            return EEPROM_Command|2;
-         if(EEPROM_Command & 0x10)
-            return EEPROM_Command|1;
-         return EEPROM_Command | 3;
+      eep->done = 1;
+      return;
    }
 
+   if((eep->command >> (bits + 2)) == 1)
+      opcode = 4 | ((eep->command >> bits) & 3);
+
+   switch(V & 0xF0)
+   {
+      case CONTROL_READ:
+         eep->output = (opcode == 6) ? LoadWord(mem, address & (words - 1)) : 0xFFFF;
+         eep->done   = 1;
+         break;
+      case CONTROL_WRITE:
+         if(!eep->unlocked)
+            break;
+         if(opcode == 5)
+            StoreWord(eep, mem, words, address, eep->input);
+         else if(opcode == 4 && special == 1)
+            StoreAll(eep, mem, words, eep->input);
+         break;
+      case CONTROL_SHORT:
+         eep->done = 0;
+         if(opcode == 4 && (special == 0 || special == 3))
+            eep->unlocked = special == 3;
+         else if(eep->unlocked && opcode == 7)
+            StoreWord(eep, mem, words, address, 0xFFFF);
+         else if(eep->unlocked && opcode == 4 && special == 2)
+            StoreAll(eep, mem, words, 0xFFFF);
+         break;
+      case CONTROL_PROTECT:
+         if(eep == &iEEP)
+            eep->protect = 1;
+         break;
+   }
+}
+
+/* The registers are the same for both, port is relative to the first */
+static uint8_t EEPRead(const eeprom_t *eep, unsigned port)
+{
+   switch(port)
+   {
+      case 0: return eep->output & 0xFF;
+      case 1: return eep->output >> 8;
+      case 2: return eep->command & 0xFF;
+      case 3: return eep->command >> 8;
+      case 4: return (eep->protect << 7) | 0x02 | eep->done;
+   }
    return 0;
 }
 
+static void EEPWrite(eeprom_t *eep, uint8_t *mem, uint32_t words, unsigned port, uint8_t V)
+{
+   switch(port)
+   {
+      case 0: eep->input   = (eep->input & 0xFF00) | V; break;
+      case 1: eep->input   = (eep->input & 0x00FF) | (V << 8); break;
+      case 2: eep->command = (eep->command & 0xFF00) | V; break;
+      case 3: eep->command = (eep->command & 0x00FF) | (V << 8); break;
+      case 4: Control(eep, mem, words, V); break;
+   }
+}
+
+uint8_t WSwan_EEPROMRead(uint32_t A)
+{
+   if(A >= 0xC4)
+      return EEPRead(&EEP, A - 0xC4);
+   return EEPRead(&iEEP, A - 0xBA);
+}
 
 void WSwan_EEPROMWrite(uint32_t A, uint8_t V)
 {
-   switch(A)
-   {
-      case 0xBA:
-         iEEPROM[(iEEPROM_Address << 1) & 0x3FF] = V;
-         break;
-      case 0xBB:
-         iEEPROM[((iEEPROM_Address << 1) | 1) & 0x3FF] = V;
-         break;
-      case 0xBC:
-         iEEPROM_Address &= 0xFF00; iEEPROM_Address |= (V << 0);
-         break;
-      case 0xBD:
-         iEEPROM_Address &= 0x00FF; iEEPROM_Address |= (V << 8);
-         break;
-      case 0xBE:
-         iEEPROM_Command = V;
-         break;
-      case 0xC4:
-         if(eeprom_size)
-            wsEEPROM[(EEPROM_Address << 1) & (eeprom_size - 1)] = V;
-         break;
-      case 0xC5:
-         if(eeprom_size)
-            wsEEPROM[((EEPROM_Address << 1) | 1) & (eeprom_size - 1)] = V;
-         break;
-      case 0xC6:
-         EEPROM_Address &= 0xFF00; EEPROM_Address |= (V << 0);
-         break;
-      case 0xC7:
-         EEPROM_Address &= 0x00FF; EEPROM_Address |= (V << 8);
-         break;
-      case 0xC8:
-         EEPROM_Command = V;
-         break;
-   }
+   if(A >= 0xC4)
+      EEPWrite(&EEP, wsEEPROM, eeprom_size >> 1, A - 0xC4, V);
+   else
+      EEPWrite(&iEEP, iEEPROM, sizeof(iEEPROM) >> 1, A - 0xBA, V);
 }
 
 void WSwan_EEPROMReset(void)
 {
-   iEEPROM_Command = EEPROM_Command = 0;
-   iEEPROM_Address = EEPROM_Address = 0;
+   memset(&iEEP, 0, sizeof(iEEP));
+   memset(&EEP, 0, sizeof(EEP));
+   iEEP.unlocked = 1; /* As the boot ROM leaves it */
 }
 
 #define INT16_TO_BCD(A)  ((((((A) % 100) / 10) * 16 + ((A) % 10))) | (((((((A) / 100) % 100) / 10) * 16 + (((A) / 100) % 10))) << 8))
@@ -218,7 +270,8 @@ void WSwan_EEPROMInit(const char *Name, const uint16_t BYear, const uint8_t BMon
    size_t name_len = strlen(Name);
 
    memset(wsEEPROM, 0, 2048);
-   memcpy(iEEPROM, iEEPROM_Init, 0x400);
+   memcpy(iEEPROM, iEEPROM_Init, sizeof(iEEPROM_Init));
+   memset(iEEPROM + sizeof(iEEPROM_Init), 0xFF, sizeof(iEEPROM) - sizeof(iEEPROM_Init));
 
    for(x = 0; x < 16; x++)
    {
@@ -246,19 +299,48 @@ void WSwan_EEPROMInit(const char *Name, const uint16_t BYear, const uint8_t BMon
 
 int WSwan_EEPROMStateAction(StateMem *sm, int load, int data_only)
 {
+   uint8_t registers = 1; /* Unless the state is older than they are */
    SFORMAT StateRegs[] =
    {
-      SFVARN(iEEPROM_Command, "iEEPROM_Command"),
-      SFVARN(iEEPROM_Address, "iEEPROM_Address"),
-      SFVARN(EEPROM_Command,  "EEPROM_Command"),
-      SFVARN(EEPROM_Address,  "EEPROM_Address"),
-      SFARRAYN((iEEPROM), (sizeof(iEEPROM)), "iEEPROM"),
+      SFVARN(iEEP.command, "iEEPROM_Address"),
+      SFVARN(EEP.command,  "EEPROM_Address"),
+      SFVARN(registers, "Registers"),
+      SFVARN(iEEP.input, "iEEP.input"),
+      SFVARN(iEEP.output, "iEEP.output"),
+      SFVARN(iEEP.done, "iEEP.done"),
+      SFVARN(iEEP.unlocked, "iEEP.unlocked"),
+      SFVARN(iEEP.protect, "iEEP.protect"),
+      SFVARN(EEP.input, "EEP.input"),
+      SFVARN(EEP.output, "EEP.output"),
+      SFVARN(EEP.done, "EEP.done"),
+      SFVARN(EEP.unlocked, "EEP.unlocked"),
+      SFARRAYN(iEEPROM, 0x400, "iEEPROM"),
+      SFARRAYN(iEEPROM + 0x400, 0x400, "iEEPROMHi"),
       SFARRAYN(eeprom_size ? wsEEPROM : NULL, eeprom_size, "EEPROM"),
       { 0, 0, 0, 0 }
    };
 
+   if(load)
+      registers = 0;
+
    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "EEPR", false))
       return 0;
+
+   if(load)
+   {
+      if(!registers)
+      {
+         /* These read the word at the address, and took writes at any time */
+         iEEP.output   = LoadWord(iEEPROM, iEEP.command & 0x1FF);
+         EEP.output    = eeprom_size ? LoadWord(wsEEPROM, EEP.command & ((eeprom_size >> 1) - 1)) : 0;
+         iEEP.done     = EEP.done     = 1;
+         iEEP.unlocked = EEP.unlocked = 1;
+         iEEP.protect  = 0;
+      }
+      iEEP.done    &= 1;
+      iEEP.protect &= 1;
+      EEP.done     &= 1;
+   }
 
    return 1;
 }

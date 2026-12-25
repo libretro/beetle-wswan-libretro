@@ -364,14 +364,46 @@ static void make_tile_bank_rom(void)
    rom[pos] = (unsigned char)(loop - (pos + 1));
 }
 
-/* Writes A55A through the cartridge EEPROM ports to an address far past
- * the end of the array, reads it back and stores it at 1000. */
+/* out port, ax */
+static unsigned emit_out_word(unsigned pos, int port, int val)
+{
+   rom[pos++] = 0xB8;               /* mov ax, val */
+   rom[pos++] = (unsigned char)val;
+   rom[pos++] = (unsigned char)(val >> 8);
+   rom[pos++] = 0xE7;
+   rom[pos++] = (unsigned char)port;
+   return pos;
+}
+
+/* [addr] = the word at the EEPROM address that command reads */
+static unsigned emit_eeprom_read(unsigned pos, int command, int addr)
+{
+   pos        = emit_out_word(pos, 0xC6, command);
+   pos        = emit_out(pos, 0xC8, 0x10);
+   pos        = emit(pos, "\xE5\xC4\xA3", 3);
+   rom[pos++] = (unsigned char)addr;
+   rom[pos++] = (unsigned char)(addr >> 8);
+   return pos;
+}
+
+/* Writes A55A to an address past the end of the array before and after
+ * allowing writes, reads it back to 1000 and 1002, and erases it */
 static void make_eeprom_rom(int save_type)
 {
    unsigned pos = begin_program();
 
-   /* ax = 7000; out C6, ax; ax = A55A; out C4, ax; in ax, C4; [1000] = ax */
-   pos = emit(pos, "\xB8\x00\x70\xE7\xC6\xB8\x5A\xA5\xE7\xC4\xE5\xC4\xA3\x00\x10", 15);
+   pos = emit_out_word(pos, 0xC4, 0xA55A);
+   pos = emit_out_word(pos, 0xC6, 0x17FF);
+   pos = emit_out(pos, 0xC8, 0x20);
+   pos = emit_eeprom_read(pos, 0x1BFF, 0x1000);
+   pos = emit_out_word(pos, 0xC6, 0x1300);
+   pos = emit_out(pos, 0xC8, 0x40);
+   pos = emit_out_word(pos, 0xC6, 0x17FF);
+   pos = emit_out(pos, 0xC8, 0x20);
+   pos = emit_eeprom_read(pos, 0x1BFF, 0x1002);
+   pos = emit_out_word(pos, 0xC6, 0x1FFF);
+   pos = emit_out(pos, 0xC8, 0x40);
+   pos = emit_eeprom_read(pos, 0x1BFF, 0x1004);
    emit(pos, "\xEB\xFE", 2);
    rom[ROM_SIZE - 5] = (unsigned char)save_type;
 }
@@ -654,14 +686,16 @@ static void test_eeprom(void)
    start();
    run(1);
    ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
-   check(ram[0x1000] == 0 && ram[0x1001] == 0, "absent EEPROM does not store anything");
+   check(ram[0x1002] == 0 && ram[0x1003] == 0, "absent EEPROM does not store anything");
    stop();
 
    make_eeprom_rom(0x10);
    start();
    run(1);
    ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
-   check(ram[0x1000] == 0x5A && ram[0x1001] == 0xA5, "EEPROM addresses wrap");
+   check(ram[0x1000] == 0 && ram[0x1001] == 0, "EEPROM is locked at first");
+   check(ram[0x1002] == 0x5A && ram[0x1003] == 0xA5, "EEPROM addresses wrap");
+   check(ram[0x1004] == 0xFF && ram[0x1005] == 0xFF, "EEPROM can be erased");
    stop();
 }
 
