@@ -8,8 +8,6 @@
 #include "mednafen/settings.h"
 #include "mednafen/git.h"
 #include "mednafen/wswan/wswan.h"
-#include "mednafen/mempatcher.h"
-#include "mednafen/mempatcher-driver.h"
 #include "mednafen/wswan/gfx.h"
 #include "mednafen/wswan/interrupt.h"
 #include "mednafen/wswan/wswan-memory.h"
@@ -26,7 +24,6 @@ void* linearMemAlign(size_t size, size_t alignment);
 void linearFree(void* mem);
 #endif
 
-#define MEDNAFEN_CORE_NAME_MODULE "wswan"
 #define MEDNAFEN_CORE_NAME "Beetle WonderSwan"
 #define MEDNAFEN_CORE_VERSION "v0.9.35.1"
 #define MEDNAFEN_CORE_EXTENSIONS "ws|wsc|pc2"
@@ -40,19 +37,14 @@ void linearFree(void* mem);
 #define FB_HEIGHT 144
 #define FB_MAX_HEIGHT FB_HEIGHT
 
-/* Forward declarations */
-void MDFN_FlushGameCheats(int nosave);
-
 /* core options */
 static int RETRO_SAMPLE_RATE = 44100;
 
 static int RETRO_PIX_BYTES = 2;
 static int RETRO_PIX_DEPTH = 15;
 
-struct retro_perf_callback perf_cb;
-retro_log_printf_t log_cb;
+static retro_log_printf_t log_cb;
 static retro_video_refresh_t video_cb;
-static retro_audio_sample_t audio_cb;
 static retro_audio_sample_batch_t audio_batch_cb;
 static retro_environment_t environ_cb;
 static retro_input_poll_t input_poll_cb;
@@ -360,6 +352,60 @@ static void Reset(void)
    v30mz_set_reg(NEC_SP,0x2000);
 }
 
+static uint32 SRAMSize;
+
+/* ROM image made by the loader; NULL while the frontend's is borrowed */
+static uint8 *rom_buf = NULL;
+
+typedef struct
+{
+   uint32 addr;
+   uint8 val;
+} ram_cheat_t;
+
+static ram_cheat_t *cheats = NULL;
+static uint32 cheat_count  = 0;
+static uint32 cheat_alloc  = 0;
+
+/* The frontend owns the cheat list and only ever adds to it or clears it.
+ * Addresses cover internal RAM at 0x0000-0xFFFF and cartridge SRAM
+ * linearly from 0x10000, and are checked by retro_cheat_set(). */
+static bool cheat_add(uint32 addr, uint8 val)
+{
+   if (cheat_count == cheat_alloc)
+   {
+      uint32 new_alloc     = cheat_alloc ? (cheat_alloc << 1) : 8;
+      ram_cheat_t *new_buf = (ram_cheat_t*)realloc(cheats,
+            new_alloc * sizeof(*cheats));
+
+      if (!new_buf)
+         return false;
+
+      cheats      = new_buf;
+      cheat_alloc = new_alloc;
+   }
+
+   cheats[cheat_count].addr = addr;
+   cheats[cheat_count].val  = val;
+   cheat_count++;
+   return true;
+}
+
+static void cheats_apply(void)
+{
+   uint32 i;
+
+   for (i = 0; i < cheat_count; i++)
+   {
+      uint32 addr = cheats[i].addr;
+
+      if (addr >= 0x10000)
+         wsSRAM[addr - 0x10000] = cheats[i].val;
+      else if (wsRAM[addr] != cheats[i].val)
+         WSwan_writemem20(addr, cheats[i].val); /* Keeps the decoded tiles and palettes current */
+   }
+}
+
 static uint8 *chee = NULL;
 
 static void frame_buf_free(void)
@@ -448,7 +494,7 @@ static void Emulate(EmulateSpecStruct *espec,
 
    WSButtonStatus          = chee[0] | (chee[1] << 8);
 
-   MDFNMP_ApplyPeriodicCheats();
+   cheats_apply();
 
    while (!wsExecuteLine(espec->surface, espec->skip));
 
@@ -519,8 +565,6 @@ static const DLEntry Developers[] =
 };
 #endif
 
-static uint32 SRAMSize;
-
 static bool wswan_is_ww = false;
 
 /* Standard CRC-32 (IEEE 802.3), as used by upstream for the
@@ -552,30 +596,66 @@ static uint32 lr_crc32(uint32 crc, const uint8 *data, size_t len)
    return ~crc;
 }
 
-static int Load(const uint8_t *data, size_t size)
+static void CloseGame(void)
 {
-   uint32 pow_size      = 0;
-   uint32 real_rom_size = 0;
+   WSwan_MemoryKill();
+
+   if(rom_buf)
+      free(rom_buf);
+   rom_buf     = NULL;
+
+   if(cheats)
+      free(cheats);
+   cheats      = NULL;
+   cheat_count = 0;
+   cheat_alloc = 0;
+}
+
+/* With persistent set, data stays valid until the game is unloaded. */
+static bool Load(const uint8_t *data, size_t size, bool persistent)
+{
+   uint32 real_rom_size;
    uint8 header[10];
+   unsigned i;
+   bool patch_entry;
 
    if(size < 65536)
-      return 0;
+      return false;
 
    real_rom_size = (size + 0xFFFF) & ~0xFFFF;
-   pow_size      = next_pow2(real_rom_size);
-   rom_size      = pow_size + (pow_size == 0);
+   rom_size      = next_pow2(real_rom_size);
 
-   wsCartROM     = (uint8 *)calloc(1, rom_size);
+   for(i = 0; i < 10; i++)
+   {
+      size_t offset = real_rom_size - 10 + i;
+      header[i]     = (offset < size) ? data[offset] : 0;
+   }
 
-   /* This real_rom_size vs rom_size funny business 
-    * is intended primarily for handling
-    * WSR files. */
-   if(real_rom_size < rom_size)
-      memset(wsCartROM, 0xFF, rom_size - real_rom_size);
+   /* Detective Conan: WS cpu is using cache/pipeline or
+    * there's protected ROM bank where pointing CS */
+   patch_entry = (header[8] | (header[9] << 8)) == 0x8de1
+         && header[0] == 0x01 && header[2] == 0x27;
 
-   memcpy(wsCartROM + (rom_size - real_rom_size), data, size);
+   /* The image can be used where it is if it needs no padding and no
+    * changes. WonderWitch images are copied by WSwan_MemoryInit(). */
+   if(rom_size == size && !patch_entry && (persistent || rom_size == 524288))
+      wsCartROM = data;
+   else
+   {
+      uint32 pad = rom_size - real_rom_size;
 
-   memcpy(header, wsCartROM + rom_size - 10, 10);
+      rom_buf    = (uint8 *)malloc(rom_size);
+      if(!rom_buf)
+         return false;
+
+      /* This real_rom_size vs rom_size funny business 
+       * is intended primarily for handling
+       * WSR files. */
+      memset(rom_buf, 0xFF, pad);
+      memcpy(rom_buf + pad, data, size);
+      memset(rom_buf + pad + size, 0, real_rom_size - size);
+      wsCartROM = rom_buf;
+   }
 
    /* WonderWitch firmware detection, as upstream: 512KB image,
     * "ELISA" font signature, known footer checksum, minus a
@@ -591,7 +671,6 @@ static int Load(const uint8_t *data, size_t size)
       };
       uint32 crc32_sans_l64k = lr_crc32(0, wsCartROM, 0x70000);
       bool blisted = false;
-      unsigned i;
 
       for(i = 0; i < 3; i++)
       {
@@ -621,28 +700,31 @@ static int Load(const uint8_t *data, size_t size)
       case 0x50: eeprom_size = 1024; break;
    }
 
-   if((header[8] | (header[9] << 8)) == 0x8de1 && (header[0]==0x01)&&(header[2]==0x27)) /* Detective Conan */
+   if(patch_entry && rom_size > 0xfffec)
    {
-      /* WS cpu is using cache/pipeline or there's protected ROM bank where pointing CS */
-      wsCartROM[0xfffe8]=0xea;
-      wsCartROM[0xfffe9]=0x00;
-      wsCartROM[0xfffea]=0x00;
-      wsCartROM[0xfffeb]=0x00;
-      wsCartROM[0xfffec]=0x20;
+      rom_buf[0xfffe8]=0xea;
+      rom_buf[0xfffe9]=0x00;
+      rom_buf[0xfffea]=0x00;
+      rom_buf[0xfffeb]=0x00;
+      rom_buf[0xfffec]=0x20;
    }
 
-#if 0
-   if(header[6] & 0x1)
-      EmulatedWSwan.rotated = MDFN_ROTATE90;
-#endif
-
-   MDFNMP_Init(16384, (1 << 20) / 1024);
+   /* A 512KB image that turned out not to be WonderWitch */
+   if(!wswan_is_ww && !persistent && !rom_buf)
+   {
+      rom_buf = (uint8 *)malloc(rom_size);
+      if(!rom_buf)
+         return false;
+      memcpy(rom_buf, data, rom_size);
+      wsCartROM = rom_buf;
+   }
 
    if(wswan_is_ww)
       v30mz_init(WSwan_readmem20_WW, WSwan_writemem20_WW, WSwan_readport_WW, WSwan_writeport_WW);
    else
       v30mz_init(WSwan_readmem20, WSwan_writemem20, WSwan_readport, WSwan_writeport);
-   WSwan_MemoryInit(MDFN_GetSettingB("wswan.language"), wsc, SRAMSize, wswan_is_ww); /* EEPROM and SRAM are loaded in this func. */
+   if(!WSwan_MemoryInit(SRAMSize, wswan_is_ww)) /* EEPROM and SRAM are set up in this func. */
+      return false;
 
    WSwan_SoundInit();
 
@@ -654,20 +736,7 @@ static int Load(const uint8_t *data, size_t size)
 
    Reset();
 
-   return 1;
-}
-
-static void CloseGame(void)
-{
-   WSwan_MemoryKill();
-
-   WSwan_SoundKill();
-
-   if(wsCartROM)
-   {
-      free(wsCartROM);
-      wsCartROM = NULL;
-   }
+   return true;
 }
 
 int StateAction(StateMem *sm, int load, int data_only)
@@ -774,26 +843,6 @@ static void DoSimpleCommand(int cmd)
 
 static bool update_audio = false;
 static bool update_video = false;
-
-static bool MDFNI_LoadGame(
-      const char *force_module, const uint8_t *data,
-      size_t size)
-{
-   if(Load(data, size) <= 0)
-      return false;
-
-
-   return true;
-}
-
-static void MDFNI_CloseGame(void)
-{
-   MDFN_FlushGameCheats(0);
-
-   CloseGame();
-
-   MDFNMP_Kill();
-}
 
 static void check_system_specs(void)
 {
@@ -1165,6 +1214,10 @@ static uint16_t input_buf;
 
 bool retro_load_game(const struct retro_game_info *info)
 {
+   const struct retro_game_info_ext *info_ext = NULL;
+   const uint8_t *rom_data;
+   size_t rom_len;
+   bool persistent = false;
    const unsigned rot_angle = 0;
 
    struct retro_input_descriptor desc[] = {
@@ -1185,12 +1238,22 @@ bool retro_load_game(const struct retro_game_info *info)
    };
 
    if (!info)
-      goto error;
+      return false;
+
+   rom_data = (const uint8_t*)info->data;
+   rom_len  = info->size;
 
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, desc);
 
-   if (!MDFNI_LoadGame(MEDNAFEN_CORE_NAME_MODULE,
-         (const uint8_t*)info->data, info->size))
+   if (environ_cb(RETRO_ENVIRONMENT_GET_GAME_INFO_EXT, &info_ext) &&
+       info_ext && info_ext->persistent_data && info_ext->data)
+   {
+      rom_data   = (const uint8_t*)info_ext->data;
+      rom_len    = info_ext->size;
+      persistent = true;
+   }
+
+   if (!Load(rom_data, rom_len, persistent))
       goto error;
 
    chee = (uint8 *)&input_buf;
@@ -1223,13 +1286,14 @@ bool retro_load_game(const struct retro_game_info *info)
    return true;
 
 error:
+   CloseGame();
    frame_buf_free();
    return false;
 }
 
 void retro_unload_game(void)
 {
-   MDFNI_CloseGame();
+   CloseGame();
 
    frame_buf_free();
 }
@@ -1500,12 +1564,20 @@ void retro_set_controller_port_device(unsigned in_port, unsigned device) { }
 
 void retro_set_environment(retro_environment_t cb)
 {
+   static const struct retro_system_content_info_override content_overrides[] = {
+      { MEDNAFEN_CORE_EXTENSIONS, false, true },
+      { NULL, false, false }
+   };
    bool option_cats_supported = false;
 
    environ_cb = cb;
 
    libretro_set_core_options(environ_cb,
       &option_cats_supported);
+
+   /* Asks for ROM images to stay in memory, so they need no copy */
+   environ_cb(RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE,
+         (void*)content_overrides);
 }
 
 void retro_set_audio_sample(retro_audio_sample_t cb)
@@ -1616,7 +1688,7 @@ size_t retro_get_memory_size(unsigned type)
             return SRAMSize;
          break;
       case RETRO_MEMORY_SYSTEM_RAM:
-         return wsRAMSize;
+         return sizeof(wsRAM);
       default:
          break;
    }
@@ -1626,14 +1698,13 @@ size_t retro_get_memory_size(unsigned type)
 
 void retro_cheat_reset(void)
 {
-   MDFN_FlushGameCheats(0);
+   cheat_count = 0;
 }
 
 /* Accepts multi-part codes separated by any of "+,;._ ", each
  * part being a raw RAM patch "AAAA:VV" / "AAAAA:VV" (hex address,
  * hex byte), matching the convention used by the other Beetle
- * cores. Addresses follow the cheat-engine mapping established in
- * WSwan_MemoryInit(): internal RAM at 0x0000-0xFFFF, cartridge
+ * cores. Addresses are internal RAM at 0x0000-0xFFFF, cartridge
  * SRAM linearly at 0x10000 onward.
  *
  * Parsed in a single pass with no library calls and no bounded
@@ -1731,7 +1802,7 @@ void retro_cheat_set(unsigned index, bool enabled, const char *code)
          if (a < 0x10000 || (SRAMSize && a >= 0x10000 &&
                a < 0x10000 + SRAMSize))
          {
-            if (!MDFNI_AddCheat("N/A", a, v, 0, 'R', 1, false))
+            if (!cheat_add(a, (uint8)v))
             {
                if (log_cb)
                   log_cb(RETRO_LOG_WARN, "Failed to set cheat: %05X:%02X\n", a, v);

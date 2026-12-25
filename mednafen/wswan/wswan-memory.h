@@ -3,27 +3,20 @@
 
 #include "../state.h"
 
-enum
-{
-   MEMORY_GSREG_ROMBBSLCT = 0,
-   MEMORY_GSREG_BNK1SLCT,
-   MEMORY_GSREG_BNK2SLCT,
-   MEMORY_GSREG_BNK3SLCT
-};
-
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 extern uint8 wsRAM[65536];
 extern uint8 wsEEPROM[2048];
-extern uint8 *wsCartROM;
+/* rom_size bytes, either borrowed or owned by the loader. On WonderWitch
+ * WSwan_MemoryInit() replaces the image with a writable copy. */
+extern const uint8 *wsCartROM;
 extern uint32 eeprom_size;
 extern uint8 *wsSRAM;
-extern uint32 wsRAMSize;
 
-void WSwan_MemoryInit(bool lang, bool IsWSC, uint32 ssize, bool IsWW);
+/* Set wsCartROM and rom_size first. Returns false if out of memory. */
+bool WSwan_MemoryInit(uint32 ssize, bool IsWW);
 void WSwan_MemoryKill(void);
 
 uint8 WSwan_readmem20(uint32);
@@ -47,9 +40,6 @@ void WSwan_MemoryReset(void);
 int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_CheckSoundDMA(void);
-
-uint32 WSwan_MemoryGetRegister(const unsigned int id, char *special, const uint32 special_len);
-void WSwan_MemorySetRegister(const unsigned int id, uint32 value);
 
 #ifdef __cplusplus
 }

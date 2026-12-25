@@ -18,9 +18,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 #include <stdlib.h>
-#include <math.h>
-
-#include <time.h>
+#include <string.h>
 
 #include "wswan.h"
 #include "gfx.h"
@@ -31,15 +29,13 @@
 #include "eeprom.h"
 #include "rtc.h"
 #include "v30mz.h"
-#include "../mempatcher.h"
 #include "../settings.h"
 #include "../state_inline.h"
 
-uint32 wsRAMSize;
 uint8 wsRAM[65536];
 uint8 *wsSRAM = NULL;
 
-uint8 *wsCartROM;
+const uint8 *wsCartROM;
 static uint32 sram_size;
 uint32 eeprom_size;
 
@@ -81,6 +77,8 @@ static uint8 WW_FWSM;
  * region. Non-NULL only when IsWW. */
 static uint8 *WW_SaveBlock;
 static uint32 WW_SaveBlockSize;
+/* The flash half, which wsCartROM also points to */
+static uint8 *WW_Flash;
 
 uint8 *WSwan_GetWWSaveBlock(uint32 *size)
 {
@@ -145,7 +143,7 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
                   break;
 
                case WW_FWSM_FP1:
-                  wsCartROM[rom_addr & 524287] = V;
+                  WW_Flash[rom_addr & 524287] = V;
                   WW_FWSM = WW_FWSM_FP0;
                   break;
 
@@ -272,7 +270,7 @@ void WSwan_CheckSoundDMA(void)
       uint8 zebyte = WSwan_readmem20(SoundDMASource);
 
       if(SoundDMAControl & 0x10)
-         WSwan_SoundWrite(0x95, zebyte); // Pick a port, any port?!
+         WSwan_SoundWrite(0x95, zebyte); /* Pick a port, any port?! */
       else
          WSwan_SoundWrite(0x89, zebyte);
 
@@ -413,11 +411,11 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
       case 0x4a: SoundDMASource &= 0xFFFF00; SoundDMASource |= (V << 0); SoundDMASourceSaved = SoundDMASource; break;
       case 0x4b: SoundDMASource &= 0xFF00FF; SoundDMASource |= (V << 8); SoundDMASourceSaved = SoundDMASource; break;
       case 0x4c: SoundDMASource &= 0x00FFFF; SoundDMASource |= ((V & 0xF) << 16); SoundDMASourceSaved = SoundDMASource; break;
-      //case 0x4d: break; // Unused?
+      /* 0x4d: unused? */
       case 0x4e: SoundDMALength &= 0xFFFF00; SoundDMALength |= (V << 0); SoundDMALengthSaved = SoundDMALength; break;
       case 0x4f: SoundDMALength &= 0xFF00FF; SoundDMALength |= (V << 8); SoundDMALengthSaved = SoundDMALength; break;
       case 0x50: SoundDMALength &= 0x00FFFF; SoundDMALength |= ((V & 0xF) << 16); SoundDMALengthSaved = SoundDMALength; break;
-      //case 0x51: break; // Unused?
+      /* 0x51: unused? */
       case 0x52: SoundDMAControl = V & ~0x20;
                  break;
 
@@ -463,64 +461,57 @@ void WSwan_writeport_WW(uint32 IOPort, uint8 V)
 
 void WSwan_MemoryKill(void)
 {
+   /* On WonderWitch, SRAM and the ROM are both part of the save block */
    if(WW_SaveBlock)
-   {
-      /* wsCartROM points into this block; NULL it here so the
-       * loader's teardown does not free it a second time. */
       free(WW_SaveBlock);
-      WW_SaveBlock     = NULL;
-      WW_SaveBlockSize = 0;
-      wsCartROM        = NULL;
-      wsSRAM           = NULL;
-   }
    else if(wsSRAM)
       free(wsSRAM);
-   wsSRAM = NULL;
+
+   WW_SaveBlock     = NULL;
+   WW_SaveBlockSize = 0;
+   WW_Flash         = NULL;
+   wsSRAM           = NULL;
+   wsCartROM        = NULL;
 }
 
-void WSwan_MemoryInit(bool lang, bool IsWSC, uint32 ssize, bool IsWW_arg)
+bool WSwan_MemoryInit(uint32 ssize, bool IsWW_arg)
 {
-   const uint16 byear = MDFN_GetSettingUI("wswan.byear");
-   const uint8 bmonth = MDFN_GetSettingUI("wswan.bmonth");
-   const uint8 bday   = MDFN_GetSettingUI("wswan.bday");
-   const uint8 sex    = MDFN_GetSettingI("wswan.sex");
-   const uint8 blood  = MDFN_GetSettingI("wswan.blood");
+   language  = setting_wswan_language != 0;
+   IsWW      = IsWW_arg;
+   sram_size = ssize;
 
-   language           = lang;
-   IsWW               = IsWW_arg;
-
-   wsRAMSize          = 65536;
-   sram_size          = ssize;
-
-   // WSwan_EEPROMInit() will also clear wsEEPROM
-   WSwan_EEPROMInit(MDFN_GetSettingS("wswan.name"), byear, bmonth, bday, sex, blood);
+   /* WSwan_EEPROMInit() will also clear wsEEPROM */
+   WSwan_EEPROMInit(setting_wswan_name, setting_wswan_byear, setting_wswan_bmonth,
+         setting_wswan_bday, setting_wswan_sex, setting_wswan_blood);
 
    if(IsWW)
    {
-      /* One block: [SRAM | flash]. The flash half takes over the
-       * wsCartROM allocation made by the loader, so writes made
-       * through the flash state machine land directly in the
-       * frontend-persisted region. */
+      /* One block: [SRAM | flash]. The flash half replaces the image
+       * wsCartROM points to, so writes made through the flash state
+       * machine land directly in the frontend-persisted region. */
       WW_SaveBlockSize = sram_size + 524288;
       WW_SaveBlock     = (uint8*)malloc(WW_SaveBlockSize);
 
-      memset(WW_SaveBlock, 0, sram_size);
-      memcpy(WW_SaveBlock + sram_size, wsCartROM, 524288);
+      if(!WW_SaveBlock)
+         return false;
 
-      free(wsCartROM);
-      wsCartROM = WW_SaveBlock + sram_size;
+      WW_Flash         = WW_SaveBlock + sram_size;
+
+      memset(WW_SaveBlock, 0, sram_size);
+      memcpy(WW_Flash, wsCartROM, 524288);
+
+      wsCartROM = WW_Flash;
       wsSRAM    = sram_size ? WW_SaveBlock : NULL;
    }
    else if(sram_size)
    {
-      wsSRAM = (uint8*)malloc(sram_size);
-      memset(wsSRAM, 0, sram_size);
+      wsSRAM = (uint8*)calloc(1, sram_size);
+
+      if(!wsSRAM)
+         return false;
    }
 
-   MDFNMP_AddRAM(wsRAMSize, 0x00000, wsRAM);
-
-   if(sram_size)
-      MDFNMP_AddRAM(sram_size, 0x10000, wsSRAM);
+   return true;
 }
 
 void WSwan_MemoryReset(void)
@@ -583,7 +574,7 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
       /* WonderWitch flash is mutable cart storage; serializing it
        * keeps savestates (and runahead/netplay resimulation)
        * self-contained. NULL/0 for normal carts. */
-      SFARRAYN(IsWW ? wsCartROM : NULL, IsWW ? 524288 : 0, "WWFLASH"),
+      SFARRAYN(IsWW ? WW_Flash : NULL, IsWW ? 524288 : 0, "WWFLASH"),
 
       SFEND
    };

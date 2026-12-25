@@ -68,7 +68,6 @@ endif
 
 ifneq ($(HAVE_GRIFFIN), 1)
 SOURCES_C   += \
-	$(MEDNAFEN_DIR)/mempatcher.c \
 	$(MEDNAFEN_DIR)/state.c \
 	$(MEDNAFEN_DIR)/settings.c \
 	$(CORE_DIR)/libretro.c

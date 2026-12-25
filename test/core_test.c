@@ -28,6 +28,8 @@ static output_t out;
 static const char *opt_60hz   = "enabled";
 static const char *opt_rotate = "landscape";
 static int lend;
+static int lend_rom;
+static struct retro_game_info_ext rom_ext;
 static int lent_fill;
 static int failures;
 
@@ -54,6 +56,14 @@ static bool environ_cb(unsigned cmd, void *data)
             var->value = "16bit";
          return var->value != NULL;
       }
+      case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT:
+         if (!lend_rom)
+            return false;
+         rom_ext.data                                   = rom;
+         rom_ext.size                                   = sizeof(rom);
+         rom_ext.persistent_data                        = true;
+         *(const struct retro_game_info_ext**)data = &rom_ext;
+         return true;
       case RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER:
       {
          struct retro_framebuffer *fb = (struct retro_framebuffer*)data;
@@ -165,6 +175,53 @@ static void make_rom(int short_vblank)
 
    memset(rom + ROM_SIZE - 16, 0, 16);
    emit(ROM_SIZE - 16, "\xEA\x00\x00\x00\xF0", 5);
+}
+
+/* Ends in a self-jump; ds = es = ss = 0 */
+static unsigned begin_program(void)
+{
+   memset(rom, 0x90, ROM_SIZE);
+   memset(rom + ROM_SIZE - 16, 0, 16);
+   emit(ROM_SIZE - 16, "\xEA\x00\x00\x00\xF0", 5);
+   return emit(0, "\xFC\xFA\x31\xC0\x8E\xD8\x8E\xC0\x8E\xD0", 10);
+}
+
+/* 2bpp color mode with a background map of tiles from the second bank,
+ * whose pixels at 4000-5FFF change all the time. */
+static void make_tile_bank_rom(void)
+{
+   unsigned i, loop;
+   unsigned pos = begin_program();
+
+   pos = emit_out(pos, 0x60, 0x80);
+   pos = emit_out(pos, 0x07, 0x01);
+   /* di = 800, cx = 400, ax = 2000, rep stosw */
+   pos  = emit(pos, "\xBF\x00\x08\xB9\x00\x04\xB8\x00\x20\xF3\xAB", 11);
+   for (i = 0; i < 4; i++) /* [FE00 + i * 2] = a different color each */
+   {
+      pos        = emit(pos, "\xC7\x06", 2);
+      rom[pos++] = (unsigned char)(i * 2);
+      rom[pos++] = 0xFE;
+      rom[pos++] = (unsigned char)(i * 0x45);
+      rom[pos++] = (unsigned char)(i * 3);
+   }
+   pos  = emit_out(pos, 0x00, 0x01);
+   loop = pos;
+   /* bx++; [4000] = bx; [4008] = bx; cx = 400; loop $ */
+   pos  = emit(pos, "\x43\x89\x1E\x00\x40\x89\x1E\x08\x40\xB9\x00\x04\xE2\xFE\xEB", 15);
+   rom[pos] = (unsigned char)(loop - (pos + 1));
+}
+
+/* Writes A55A through the cartridge EEPROM ports to an address far past
+ * the end of the array, reads it back and stores it at 1000. */
+static void make_eeprom_rom(int save_type)
+{
+   unsigned pos = begin_program();
+
+   /* ax = 7000; out C6, ax; ax = A55A; out C4, ax; in ax, C4; [1000] = ax */
+   pos = emit(pos, "\xB8\x00\x70\xE7\xC6\xB8\x5A\xA5\xE7\xC4\xE5\xC4\xA3\x00\x10", 15);
+   emit(pos, "\xEB\xFE", 2);
+   rom[ROM_SIZE - 5] = (unsigned char)save_type;
 }
 
 static void start(void)
@@ -363,12 +420,112 @@ static void test_video(void)
    lend = 0;
 }
 
+static void test_tile_cache(void)
+{
+   size_t size;
+   unsigned char *state;
+   unsigned long shown;
+   output_t direct;
+
+   make_tile_bank_rom();
+   start();
+   size  = retro_serialize_size();
+   state = (unsigned char*)malloc(size);
+   run(10);
+   retro_serialize(state, size);
+   memset(&out, 0, sizeof(out));
+   run(1);
+   shown  = out.video_hash;
+   direct = out;
+   run(5);
+   check(out.video_hash != shown, "picture changes with the tiles");
+   retro_unserialize(state, size);
+   memset(&out, 0, sizeof(out));
+   run(1);
+   check(out.video_hash == direct.video_hash, "tiles in the second bank are kept current");
+   free(state);
+   stop();
+}
+
+static void test_eeprom(void)
+{
+   const unsigned char *ram;
+
+   make_eeprom_rom(0);
+   start();
+   run(1);
+   ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   check(ram[0x1000] == 0 && ram[0x1001] == 0, "absent EEPROM does not store anything");
+   stop();
+
+   make_eeprom_rom(0x10);
+   start();
+   run(1);
+   ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   check(ram[0x1000] == 0x5A && ram[0x1001] == 0xA5, "EEPROM addresses wrap");
+   stop();
+}
+
+static void test_rom_image(void)
+{
+   static unsigned char saved[ROM_SIZE];
+   output_t reference;
+
+   make_rom(0);
+   memcpy(saved, rom, sizeof(rom));
+   start();
+   memset(rom, 0xFF, sizeof(rom));
+   run(60);
+   reference = out;
+   stop();
+
+   memcpy(rom, saved, sizeof(rom));
+   start();
+   run(60);
+   check(!memcmp(&reference, &out, sizeof(out)), "passing ROM data is copied");
+   stop();
+
+   lend_rom = 1;
+   start();
+   run(60);
+   check(!memcmp(&reference, &out, sizeof(out)), "persistent ROM data gives the same output");
+   check(!memcmp(rom, saved, sizeof(rom)), "persistent ROM data is not written to");
+   stop();
+   lend_rom = 0;
+}
+
+static void test_cheats(void)
+{
+   const unsigned char *ram;
+   const unsigned char *sram;
+
+   begin_program();
+   emit(10, "\xEB\xFE", 2);
+   rom[ROM_SIZE - 5] = 0x01; /* 8KB of SRAM */
+   start();
+   ram  = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   sram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+   retro_cheat_reset();
+   retro_cheat_set(0, true, "01234:56+11FFF:78");
+   retro_cheat_set(1, true, "12000:9A");
+   run(1);
+   check(ram[0x1234] == 0x56, "cheat is applied to RAM");
+   check(retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0x2000 && sram[0x1FFF] == 0x78,
+         "cheat is applied to SRAM");
+   retro_cheat_reset();
+   stop();
+}
+
 int main(void)
 {
    make_rom(0);
    test_states();
    test_audio();
    test_video();
+   test_tile_cache();
+   test_eeprom();
+   test_rom_image();
+   test_cheats();
    printf("%d failure(s)\n", failures);
    return failures != 0;
 }
