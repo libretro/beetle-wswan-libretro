@@ -143,8 +143,7 @@ typedef enum
 	Extra cycles for PUSH'ing or POP'ing registers to odd addresses is not emulated.
 */
 
-#define _REAL_CLK(cycles) { v30mz_ICount -= cycles; v30mz_timestamp += cycles; }
-#define CLK _REAL_CLK
+#define CLK(cycles) { v30mz_ICount -= cycles; }
 
 #define CLKM(mcount, ccount) { if(ModRM >=0xc0 ) { CLK(ccount);} else {CLK(mcount);} }
 
@@ -379,7 +378,7 @@ static uint16 PhysRead16(uint32 addr)
 /* cpu state                                                               */
 /***************************************************************************/
 
-uint32 v30mz_timestamp;
+uint32 v30mz_budget_end;
 int32 v30mz_ICount;
 
 static v30mz_regs_t I;
@@ -587,7 +586,7 @@ void v30mz_reset(void)
    unsigned i;
 
    v30mz_ICount = 0;
-   v30mz_timestamp = 0;
+   v30mz_budget_end = 0;
 
    memset(&I, 0, sizeof(I));
 
@@ -1528,7 +1527,8 @@ void v30mz_set_reg(int regnum, unsigned val)
 
 void v30mz_execute(int cycles)
 {
-   v30mz_ICount += cycles;
+   v30mz_ICount     += cycles;
+   v30mz_budget_end += cycles;
 
    if(InHLT)
    {
@@ -1565,6 +1565,8 @@ void v30mz_execute(int cycles)
 int v30mz_StateAction(StateMem *sm, int load, int data_only)
 {
    uint16 PSW;
+   uint32 now = v30mz_timestamp;
+   int ok;
 
    SFORMAT StateRegs[] =
    {
@@ -1582,13 +1584,16 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
 
    PSW = CompressFlags();
 
-   if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false))
+   ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false);
+
+   /* A loaded ICount does not move the time within the frame */
+   v30mz_budget_end = now + v30mz_ICount;
+
+   if(!ok)
       return 0;
 
    if(load)
-   {
       ExpandFlags(PSW);
-   }
 
    return 1;
 }

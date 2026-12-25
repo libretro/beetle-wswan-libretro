@@ -103,12 +103,11 @@ static void ResetDACLevels(void)
     last_val[ch][1] = right;	\
    }
 
-#define SYNCSAMPLE_NOISE(wt) SYNCSAMPLE(wt)
-
 void WSwan_SoundUpdate(void)
 {
    unsigned int ch;
-   int32 run_time = v30mz_timestamp - last_ts;
+   uint32 now     = v30mz_timestamp;
+   int32 run_time = now - last_ts;
 
    for(ch = 0; ch < 4; ch++)
    {
@@ -119,12 +118,12 @@ void WSwan_SoundUpdate(void)
       if(ch == 1 && (control & 0x20)) /* Direct D/A mode? */
       {
          MK_SAMPLE_CACHE_VOICE;
-         SYNCSAMPLE(v30mz_timestamp);
+         SYNCSAMPLE(now);
       }
       else if(ch == 2 && (control & 0x40) && sweep_value) /* Sweep */
       {
          uint32 tmp_pt         = 2048 - period[ch];
-         uint32 meow_timestamp = v30mz_timestamp - run_time;
+         uint32 meow_timestamp = now - run_time;
          uint32 tmp_run_time   = run_time;
 
          while(tmp_run_time)
@@ -173,17 +172,8 @@ void WSwan_SoundUpdate(void)
 
             nreg = ((nreg << 1) | ((1 ^ (nreg >> 7) ^ (nreg >> stab[noise_control & 0x7])) & 1)) & 0x7FFF;
 
-            if(control & 0x80)
-            {
-               MK_SAMPLE_CACHE_NOISE;
-               SYNCSAMPLE_NOISE(v30mz_timestamp + period_counter[ch]);
-            }
-            else if(tmp_pt > 4)
-            {
-               sample_pos[ch] = (sample_pos[ch] + 1) & 0x1F;
-               MK_SAMPLE_CACHE;
-               SYNCSAMPLE(v30mz_timestamp + period_counter[ch]);
-            }
+            MK_SAMPLE_CACHE_NOISE;
+            SYNCSAMPLE(now + period_counter[ch]);
             period_counter[ch] += tmp_pt;
          }
       }
@@ -199,7 +189,7 @@ void WSwan_SoundUpdate(void)
                sample_pos[ch] = (sample_pos[ch] + 1) & 0x1F;
 
                MK_SAMPLE_CACHE;
-               SYNCSAMPLE(v30mz_timestamp + period_counter[ch]);
+               SYNCSAMPLE(now + period_counter[ch]);
                period_counter[ch] += tmp_pt;
             }
          }
@@ -224,12 +214,12 @@ void WSwan_SoundUpdate(void)
       left  = (HVoiceChanCtrl & 0x40) ? sample : 0;
       right = (HVoiceChanCtrl & 0x20) ? sample : 0;
 
-      Blip_Synth_offset(&WaveSynth, v30mz_timestamp, left - last_hv_val[0], &sbuf[0]);
-      Blip_Synth_offset(&WaveSynth, v30mz_timestamp, right - last_hv_val[1], &sbuf[1]);
+      Blip_Synth_offset(&WaveSynth, now, left - last_hv_val[0], &sbuf[0]);
+      Blip_Synth_offset(&WaveSynth, now, right - last_hv_val[1], &sbuf[1]);
       last_hv_val[0] = left;
       last_hv_val[1] = right;
    }
-   last_ts = v30mz_timestamp;
+   last_ts = now;
 }
 
 void WSwan_SoundWrite(uint32 A, uint8 V)

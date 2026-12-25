@@ -33,7 +33,11 @@ void v30mz_execute(int cycles);
 unsigned v30mz_get_reg(int regnum);
 
 
-extern uint32 v30mz_timestamp;
+/* Cycles run since v30mz_rewind(), kept as the end of the cycles handed out,
+ * of which v30mz_ICount are left */
+extern uint32 v30mz_budget_end;
+#define v30mz_timestamp (v30mz_budget_end - (uint32)v30mz_ICount)
+#define v30mz_rewind()  (v30mz_budget_end = (uint32)v30mz_ICount)
 
 /* Lends the CPU direct read access to 64KB banks. Reads from a bank left
  * NULL go through readmem20. v30mz_init() clears the map. */

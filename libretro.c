@@ -571,7 +571,7 @@ static void *Emulate(EmulateSpecStruct *espec,
 
    audio_buf_write += espec->SoundBufSize << 1;
 
-   v30mz_timestamp = 0;
+   v30mz_rewind();
 
    return skip_frame ? NULL : frame;
 }

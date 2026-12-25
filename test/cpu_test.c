@@ -84,10 +84,7 @@ static unsigned cycles_for(const uint8 *code, unsigned len)
    if (setjmp(runaway))
       return 0;
    while (v30mz_get_reg(NEC_PC) < len)
-   {
-      v30mz_ICount = 0;
-      v30mz_execute(1);
-   }
+      v30mz_execute(1 - v30mz_ICount);
    return v30mz_timestamp;
 }
 
@@ -129,8 +126,7 @@ int main(void)
    v30mz_execute(1);
    check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xAB && v30mz_get_reg(NEC_PC) == 7,
          "last of several overrides wins");
-   v30mz_ICount = 0;
-   v30mz_execute(1);
+   v30mz_execute(1 - v30mz_ICount);
    check((v30mz_get_reg(NEC_AW) & 0xFF) == 0xCD, "override ends with its instruction");
 
    for (k = 0; k < 2; k++)
