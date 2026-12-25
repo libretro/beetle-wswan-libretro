@@ -70,6 +70,8 @@ static uint16 VBTimerPeriod;
 
 static uint16 HBCounter, VBCounter;
 static uint8 VideoMode;
+static uint8 LCDVsync;               /* Port 0x17, only kept */
+static uint8 TestControl;            /* Port 0xA3, whose bits are only kept */
 
 /* Decoded tile rows of eight one-byte pixels, for both tile banks, as
  * stored and flipped horizontally. */
@@ -79,7 +81,7 @@ static uint8 TileValid[1024];
 /* A byte's bits as eight one-byte pixels, leftmost first and last */
 static uint64 Spread[2][256];
 
-static int wsVMode;                  /* Video mode, bits 5-7 of port 0x60 */
+static int wsVMode;                  /* Bits 5-7 of port 0x60, or 0 in mono mode */
 
 /* Modes 6 and 7 use 4bpp tiles at 0x4000, the others 2bpp tiles at 0x2000 */
 void WSWan_TCacheInvalidByAddr(uint32 ws_offset)
@@ -93,8 +95,15 @@ void WSWan_TCacheInvalidByAddr(uint32 ws_offset)
       TileValid[(ws_offset - 0x2000) >> 4] = false;
 }
 
-static void wsSetVideo(int number, bool force)
+bool WSwan_GfxColorMode(void)
 {
+   return (VideoMode & 0x80) != 0;
+}
+
+static void wsSetVideo(uint8 mode, bool force)
+{
+   int number = (mode & 0x80) ? (mode >> 5) : 0;
+
    if((number != wsVMode) || force)
    {
       wsVMode = number;
@@ -202,16 +211,18 @@ void WSwan_GfxWrite(uint32 A, uint8 V)
    }
    else if(A >= 0x20 && A <= 0x3F)
    {
-      wsMonoPal[(A - 0x20) >> 1][((A & 0x1) << 1) + 0] = V&7;
+      /* Color 0 of the palettes where it is transparent stays 0 */
+      if((A & 0x9) != 0x8)
+         wsMonoPal[(A - 0x20) >> 1][((A & 0x1) << 1) + 0] = V&7;
       wsMonoPal[(A - 0x20) >> 1][((A & 0x1) << 1) | 1] = (V>>4)&7;
    }
    else switch(A)
    {
-      case 0x00: DispControl = V; break;
+      case 0x00: DispControl = V & 0x3F; break;
       case 0x01: BGColor = V; break;
       case 0x03: LineCompare = V; break;
       case 0x04: SPRBase = V & 0x3F; break;
-      case 0x05: SpriteStart = V; break;
+      case 0x05: SpriteStart = V & 0x7F; break;
       case 0x06: SpriteCount = V; break;
       case 0x07: FGBGLoc = V; break;
       case 0x08: FGx0 = V; break;
@@ -228,11 +239,13 @@ void WSwan_GfxWrite(uint32 A, uint8 V)
       case 0x13: FGYScroll = V; break;
 
       case 0x14: LCDControl = V; break;
-      case 0x15: LCDIcons = V; break;
+      case 0x15: LCDIcons = V & 0x3F; break;
       case 0x16: LCDVtotal = V; break;
-      case 0x60: VideoMode = V; wsSetVideo(V>>5, false);  break;
+      case 0x17: LCDVsync = V; break;
+      case 0x60: VideoMode = V; wsSetVideo(V, false);  break;
 
-      case 0xa2: BTimerControl = V;  break;
+      case 0xa2: BTimerControl = V & 0x0F;  break;
+      case 0xa3: TestControl = V & 0x0F; break;
       /* Each half goes to the counter as well */
       case 0xa4:
          HBTimerPeriod = (HBTimerPeriod & 0xFF00) | V;
@@ -269,13 +282,13 @@ uint8 WSwan_GfxRead(uint32 A)
    else switch(A)
    {
       case 0x00: return(DispControl);
-      case 0x01: return(BGColor);
+      case 0x01: return(BGColor & (wsVMode ? 0xFF : 0x07));
       case 0x02: return(wsLine);
       case 0x03: return(LineCompare);
-      case 0x04: return(SPRBase);
+      case 0x04: return(SPRBase & (wsVMode ? 0x3F : 0x1F));
       case 0x05: return(SpriteStart);
       case 0x06: return(SpriteCount);
-      case 0x07: return(FGBGLoc);
+      case 0x07: return(FGBGLoc & (wsVMode ? 0xFF : 0x77));
       case 0x08: return(FGx0);
       case 0x09: return(FGy0);
       case 0x0A: return(FGx1);
@@ -291,9 +304,10 @@ uint8 WSwan_GfxRead(uint32 A)
       case 0x14: return(LCDControl);
       case 0x15: return(LCDIcons);
       case 0x16: return(LCDVtotal);
+      case 0x17: return(LCDVsync);
       case 0x60: return(VideoMode);
-      case 0xa0: return(wsc ? 0x87 : 0x86);
       case 0xa2: return(BTimerControl);
+      case 0xa3: return(TestControl);
       case 0xa4: return((HBTimerPeriod >> 0) & 0xFF);
       case 0xa5: return((HBTimerPeriod >> 8) & 0xFF);
       case 0xa6: return((VBTimerPeriod >> 0) & 0xFF);
@@ -476,6 +490,7 @@ static void wsScanline(uint16 *target, int step, int depth)
    const uint8 *in      = line + LINE_START;
    const uint32 *colors = wsVMode ? ColorMapC : ColorMapG;
    bool sprites         = (DispControl & 0x04) != 0;
+   uint32 maps          = FGBGLoc & (wsVMode ? 0xFF : 0x77);
    unsigned x;
 
    if(sprites)
@@ -490,7 +505,7 @@ static void wsScanline(uint16 *target, int step, int depth)
       memset(foreground, 0, sizeof(foreground));
 
    if(DispControl & 0x01)
-      DrawLayer(line, FGBGLoc & 0xF, BGXScroll, BGYScroll, NULL, NULL);
+      DrawLayer(line, maps & 0xF, BGXScroll, BGYScroll, NULL, NULL);
 
    /* Bits 4 and 5 select no window (0), drawing inside it (2) or outside of
     * it (3). Nothing is drawn with 1. */
@@ -503,7 +518,7 @@ static void wsScanline(uint16 *target, int step, int depth)
          MakeWindow(window, FGx0, FGx1,
                wsLine >= FGy0 && wsLine <= FGy1, (DispControl & 0x10) != 0);
 
-      DrawLayer(line, FGBGLoc >> 4, FGXScroll, FGYScroll,
+      DrawLayer(line, maps >> 4, FGXScroll, FGYScroll,
             windowed ? window : NULL, sprites ? foreground : NULL);
    }
 
@@ -598,12 +613,22 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
     * but it doesn't "update" until next frame */
    if(wsLine == 142)
    {
+      const uint8 *table;
+      unsigned first, count, upper;
+
       SpriteCountCache[!FrameWhichActive] = SpriteCount;
 
       if(SpriteCountCache[!FrameWhichActive] > 0x80)
          SpriteCountCache[!FrameWhichActive] = 0x80;
 
-      memcpy(SpriteTable[!FrameWhichActive], &wsRAM[(SPRBase << 9) + (SpriteStart << 2)], SpriteCountCache[!FrameWhichActive] << 2);
+      /* The table has 128 entries, after which it starts over */
+      first = SpriteStart & 0x7F;
+      count = SpriteCountCache[!FrameWhichActive];
+      upper = (count > 0x80 - first) ? 0x80 - first : count;
+      table = &wsRAM[(SPRBase & (wsVMode ? 0x3F : 0x1F)) << 9];
+
+      memcpy(SpriteTable[!FrameWhichActive][0], table + (first << 2), upper << 2);
+      memcpy(SpriteTable[!FrameWhichActive][upper & 0x7F], table, (count - upper) << 2);
    }
 
    else if(wsLine == 144)
@@ -623,6 +648,7 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 
    Comm_Execute(96);
    wsLine = (wsLine + 1) % (MAX(144, LCDVtotal) + 1);
+
    if(wsLine == LineCompare)
       WSwan_Interrupt(WSINT_LINE_HIT);
 
@@ -742,7 +768,10 @@ void WSwan_GfxReset(void)
    LCDControl = 0;
    LCDIcons = 0;
    LCDVtotal = 158;
+   LCDVsync = 155;
 
+   VideoMode = 0;
+   TestControl = 0;
    BTimerControl = 0;
    HBTimerPeriod = 0;
    VBTimerPeriod = 0;
@@ -797,6 +826,8 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
       SFVAR(LCDVtotal),
 
       SFVAR(BTimerControl),
+      SFVAR(TestControl),
+      SFVAR(LCDVsync),
       SFVAR(HBTimerPeriod),
       SFVAR(VBTimerPeriod),
 
@@ -826,7 +857,7 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
          for(j = 0; j < 4; j++)
             wsMonoPal[i][j] &= 0x7;
 
-      wsSetVideo(VideoMode >> 5, true);
+      wsSetVideo(VideoMode, true);
       wsRedrawFrame();
    }
 

@@ -106,8 +106,15 @@ static void ResetDACLevels(void)
 void WSwan_SoundUpdate(void)
 {
    unsigned int ch;
-   uint32 now     = v30mz_timestamp;
+   uint32 now     = v30mz_system_time;
    int32 run_time = now - last_ts;
+
+   /* A stall began past the cycles handed out */
+   if(run_time < 0)
+   {
+      now      = last_ts;
+      run_time = 0;
+   }
 
    for(ch = 0; ch < 4; ch++)
    {
@@ -329,8 +336,8 @@ int32 WSwan_SoundFlush(int16 *SoundBuf, int32 MaxFrames)
 
    WSwan_SoundUpdate();
 
-   Blip_Buffer_end_frame(&sbuf[0], v30mz_timestamp);
-   Blip_Buffer_end_frame(&sbuf[1], v30mz_timestamp);
+   Blip_Buffer_end_frame(&sbuf[0], last_ts);
+   Blip_Buffer_end_frame(&sbuf[1], last_ts);
 
    FrameCount = Blip_Buffer_read_samples(&sbuf[0], SoundBuf    , MaxFrames);
    FrameCount = Blip_Buffer_read_samples(&sbuf[1], SoundBuf + 1, MaxFrames);

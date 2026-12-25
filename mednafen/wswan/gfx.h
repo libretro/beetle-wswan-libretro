@@ -27,6 +27,9 @@ void WSwan_GfxReset(void);
 
 uint8 WSwan_GfxRead(uint32 A);
 
+/* Color mode, which some registers only exist in */
+bool WSwan_GfxColorMode(void);
+
 int WSwan_GfxStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_GfxWrite(uint32 A, uint8 V);

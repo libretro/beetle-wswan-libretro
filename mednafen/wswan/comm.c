@@ -330,7 +330,7 @@ uint8 Comm_Read(uint8 A)
    }
    else if(A == 0xB3)
    {
-      uint8 ret = Control & 0xF0;
+      uint8 ret = Control & (CONTROL_ENABLE | CONTROL_FAST);
 
       if((Control & CONTROL_ENABLE) && !SendLatched)
          ret |= STATUS_SEND_EMPTY;

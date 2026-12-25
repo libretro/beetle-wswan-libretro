@@ -42,6 +42,10 @@ uint32 eeprom_size;
 static uint8 ButtonWhich;
 static uint8 ButtonReadLatch;  /* Keys of the selected groups at the last vblank */
 
+/* Registers whose bits are only kept */
+static uint8 CartControl;      /* Port 0xA0: bits 2 and 3 */
+static uint8 NMIControl;       /* Port 0xB7: bit 4 */
+
 static uint32 DMASource;
 static uint16 DMADest;
 static uint16 DMALength;
@@ -274,12 +278,19 @@ void WSwan_PollKeys(void)
 
 static void ws_CheckDMA(void)
 {
-   if(DMAControl & 0x80)
+   /* It does not read SRAM */
+   if((DMAControl & 0x80) && DMALength && (DMASource >> 16) != 1)
    {
+      /* The CPU waits */
+      v30mz_stall(5 + DMALength);
+
       while(DMALength)
       {
-         WSwan_writemem20(DMADest, WSwan_readmem20(DMASource));
-         WSwan_writemem20(DMADest+1, WSwan_readmem20(DMASource+1));
+         if((DMASource >> 16) != 1)
+         {
+            WSwan_writemem20(DMADest, WSwan_readmem20(DMASource));
+            WSwan_writemem20(DMADest+1, WSwan_readmem20(DMASource+1));
+         }
 
          if(DMAControl & 0x40)
          {
@@ -305,22 +316,27 @@ void WSwan_CheckSoundDMA(void)
 
    if(!SoundDMATimer)
    {
-      uint8 zebyte = WSwan_readmem20(SoundDMASource);
+      /* On hold, it writes zeroes and stays where it is */
+      bool hold    = (SoundDMAControl & 0x04) != 0;
+      uint8 zebyte = hold ? 0 : WSwan_readmem20(SoundDMASource);
 
       if(SoundDMAControl & 0x10)
          WSwan_SoundWrite(0x95, zebyte); /* Pick a port, any port?! */
       else
          WSwan_SoundWrite(0x89, zebyte);
 
-      if(SoundDMAControl & 0x40)
-         SoundDMASource--;
-      else
-         SoundDMASource++;
-      SoundDMASource &= 0x000FFFFF;
+      if(!hold)
+      {
+         if(SoundDMAControl & 0x40)
+            SoundDMASource--;
+         else
+            SoundDMASource++;
+         SoundDMASource &= 0x000FFFFF;
 
-      SoundDMALength--;
-      SoundDMALength &= 0x000FFFFF;
-      if(!SoundDMALength)
+         SoundDMALength--;
+         SoundDMALength &= 0x000FFFFF;
+      }
+      if(!hold && !SoundDMALength)
       {
          if(SoundDMAControl & 8)
          {
@@ -351,9 +367,13 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
 {
    number &= 0xFF;
 
+   /* The DMA registers only exist in color mode */
+   if(number >= 0x40 && number <= 0x5F && !WSwan_GfxColorMode())
+      return(0);
+
    if((number >= 0x80 && number <= 0x9F) || (number == 0x6A) || (number == 0x6B))
       return(WSwan_SoundRead(number));
-   else if(number <= 0x3F || (number >= 0xA0 && number <= 0xAF) || (number == 0x60))
+   else if(number <= 0x3F || (number >= 0xA1 && number <= 0xAF) || (number == 0x60))
       return(WSwan_GfxRead(number));
    else if((number >= 0xBA && number <= 0xBE) || (number >= 0xC4 && number <= 0xC8))
       return(WSwan_EEPROMRead(number));
@@ -372,6 +392,8 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
       case 0x47: return(DMALength >> 8);
 
       case 0x48: return(DMAControl);
+
+      case 0xA0: return((wsc ? 0x83 : 0x81) | CartControl);
 
       case 0xB0:
       case 0xB2:
@@ -394,6 +416,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
       case 0xB1:
       case 0xb3: return(Comm_Read(number));
       case 0xb5: return((ButtonWhich << 4) | ReadKeys());
+      case 0xB7: return(NMIControl);
    }
 
    if(ww && number == 0xCE)
@@ -419,9 +442,12 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
 {
    IOPort &= 0xFF;
 
+   if(IOPort >= 0x40 && IOPort <= 0x5F && !WSwan_GfxColorMode())
+      return;
+
    if((IOPort >= 0x80 && IOPort <= 0x9F) || (IOPort == 0x6A) || (IOPort == 0x6B))
       WSwan_SoundWrite(IOPort, V);
-   else if((IOPort >= 0x00 && IOPort <= 0x3F) || (IOPort >= 0xA0 && IOPort <= 0xAF) || (IOPort == 0x60))
+   else if((IOPort >= 0x00 && IOPort <= 0x3F) || (IOPort >= 0xA1 && IOPort <= 0xAF) || (IOPort == 0x60))
       WSwan_GfxWrite(IOPort, V);
    else if((IOPort >= 0xBA && IOPort <= 0xBE) || (IOPort >= 0xC4 && IOPort <= 0xC8))
       WSwan_EEPROMWrite(IOPort, V);
@@ -451,8 +477,10 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
       case 0x4f: SoundDMALength &= 0xFF00FF; SoundDMALength |= (V << 8); SoundDMALengthSaved = SoundDMALength; break;
       case 0x50: SoundDMALength &= 0x00FFFF; SoundDMALength |= ((V & 0xF) << 16); SoundDMALengthSaved = SoundDMALength; break;
       /* 0x51: unused? */
-      case 0x52: SoundDMAControl = V & ~0x20;
+      case 0x52: SoundDMAControl = V & (SoundDMALength ? 0xDF : 0x5F);
                  break;
+
+      case 0xA0: CartControl = V & 0x0C; break;
 
       case 0xB0:
       case 0xB2:
@@ -462,6 +490,7 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
       case 0xB3: Comm_Write(IOPort, V); break;
 
       case 0xb5: ButtonWhich = (V >> 4) & 0x7; break;
+      case 0xB7: NMIControl = V & 0x10; break;
 
       case 0xC0: BankSelector[0] = V & 0xF; UpdateReadMap(); break;
       case 0xC1: BankSelector[1] = V; UpdateReadMap(); break;
@@ -558,6 +587,8 @@ void WSwan_MemoryReset(void)
    WW_FWSM = 0;
    ButtonWhich = 0;
    ButtonReadLatch = 0;
+   CartControl = 0x04;
+   NMIControl = 0;
    DMASource = 0;
    DMADest = 0;
    DMALength = 0;
@@ -578,6 +609,8 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
       SFARRAYN(sram_size ? wsSRAM : NULL, sram_size, "SRAM"),
       SFVAR(ButtonWhich),
       SFVAR(ButtonReadLatch),
+      SFVAR(CartControl),
+      SFVAR(NMIControl),
       SFVAR(WSButtonStatus),
       SFVAR(DMASource),
       SFVAR(DMADest),
@@ -619,6 +652,8 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
       UpdateReadMap();
 
       ButtonWhich &= 0x7;
+      CartControl &= 0x0C;
+      NMIControl  &= 0x10;
 
       if(WW_FWSM > WW_FWSM_FPR0)
          WW_FWSM = WW_FWSM_READ;

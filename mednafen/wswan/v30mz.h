@@ -34,10 +34,19 @@ unsigned v30mz_get_reg(int regnum);
 
 
 /* Cycles run since v30mz_rewind(), kept as the end of the cycles handed out,
- * of which v30mz_ICount are left */
+ * of which v30mz_ICount are left. That is negative by what the last instruction
+ * or a stall took beyond them. */
 extern MDFN_HIDDEN uint32 v30mz_budget_end;
 #define v30mz_timestamp (v30mz_budget_end - (uint32)v30mz_ICount)
-#define v30mz_rewind()  (v30mz_budget_end = (uint32)v30mz_ICount)
+
+/* More than an instruction takes, so it must be a stall. The rest of the
+ * system does not get ahead of the cycles handed out during one. */
+#define v30mz_stalled     (v30mz_ICount < -256)
+#define v30mz_system_time (v30mz_stalled ? v30mz_budget_end : v30mz_timestamp)
+#define v30mz_rewind()    (v30mz_budget_end = v30mz_stalled ? 0 : (uint32)v30mz_ICount)
+
+/* Keeps the CPU from running for a number of cycles */
+#define v30mz_stall(cycles) (v30mz_ICount -= (cycles))
 
 /* Lends the CPU direct read access to 64KB banks. Reads from a bank left
  * NULL go through readmem20. v30mz_init() clears the map. */

@@ -1663,21 +1663,23 @@ dispatch:
          OP( 0xe1, i_loope  ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if ( ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
          OP( 0xe2, i_loop   ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(5);  } else CLK(2); } OP_EPILOGUE;
          OP( 0xe3, i_jcxz   ) { int8 disp = (int8)FETCH; if (I.regs.w[CW] == 0) { I.pc = (uint16)(I.pc+disp);  CLK(4);  } else CLK(1); } OP_EPILOGUE;
-         OP( 0xe4, i_inal   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); CLK(7);				     	} OP_EPILOGUE;
-         OP( 0xe5, i_inax   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(7); 	} OP_EPILOGUE;
-         OP( 0xe6, i_outal  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); CLK(7);				     	} OP_EPILOGUE;
-         OP( 0xe7, i_outax  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); CLK(7);	} OP_EPILOGUE;
+         /* Ports are read a cycle before the instruction ends, and written at
+          * its end */
+         OP( 0xe4, i_inal   ) { uint8 port = FETCH; CLK(6); I.regs.b[AL] = read_port(port); CLK(1); } OP_EPILOGUE;
+         OP( 0xe5, i_inax   ) { uint8 port = FETCH; CLK(6); I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(1); } OP_EPILOGUE;
+         OP( 0xe6, i_outal  ) { uint8 port = FETCH; CLK(7); write_port(port, I.regs.b[AL]); } OP_EPILOGUE;
+         OP( 0xe7, i_outax  ) { uint8 port = FETCH; CLK(7); write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); } OP_EPILOGUE;
 
          OP( 0xe8, i_call_d16 ) { uint32 tmp; FETCHuint16(tmp); PUSH(I.pc); I.pc = (uint16)(I.pc+(int16)tmp); CLK(5); } OP_EPILOGUE;
          OP( 0xe9, i_jmp_d16  ) { uint32 tmp; FETCHuint16(tmp); I.pc = (uint16)(I.pc+(int16)tmp); CLK(4); } OP_EPILOGUE;
          OP( 0xea, i_jmp_far  ) { uint32 tmp,tmp1; FETCHuint16(tmp); FETCHuint16(tmp1); I.sregs[PS] = (uint16)tmp1; I.pc = (uint16)tmp; CLK(7);  } OP_EPILOGUE;
          OP( 0xeb, i_jmp_d8   ) { int tmp = (int)((int8)FETCH); CLK(4);I.pc = (uint16)(I.pc+tmp); } OP_EPILOGUE;
 
-         OP( 0xec, i_inaldx   ) { I.regs.b[AL] = read_port(I.regs.w[DW]); CLK(5);} OP_EPILOGUE;
-         OP( 0xed, i_inaxdx   ) { uint32 port = I.regs.w[DW];	I.regs.b[AL] = read_port(port);	I.regs.b[AH] = read_port(port+1); CLK(5); } OP_EPILOGUE;
+         OP( 0xec, i_inaldx   ) { CLK(4); I.regs.b[AL] = read_port(I.regs.w[DW]); CLK(1); } OP_EPILOGUE;
+         OP( 0xed, i_inaxdx   ) { uint32 port = I.regs.w[DW]; CLK(4); I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(1); } OP_EPILOGUE;
 
-         OP( 0xee, i_outdxal  ) { write_port(I.regs.w[DW], I.regs.b[AL]); CLK(5); } OP_EPILOGUE;
-         OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW];	write_port(port, I.regs.b[AL]);	write_port(port+1, I.regs.b[AH]); CLK(5); } OP_EPILOGUE;
+         OP( 0xee, i_outdxal  ) { CLK(5); write_port(I.regs.w[DW], I.regs.b[AL]); } OP_EPILOGUE;
+         OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW]; CLK(5); write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); } OP_EPILOGUE;
 
          /* Segment overrides, BUSLOCK, REPNE and REPE */
       case 0x26:
@@ -1840,7 +1842,6 @@ void v30mz_execute(int cycles)
 int v30mz_StateAction(StateMem *sm, int load, int data_only)
 {
    uint16 PSW;
-   uint32 now = v30mz_timestamp;
    int ok;
 
    SFORMAT StateRegs[] =
@@ -1865,8 +1866,9 @@ int v30mz_StateAction(StateMem *sm, int load, int data_only)
 
    ok = MDFNSS_StateAction(sm, load, data_only, StateRegs, "V30", false);
 
-   /* A loaded ICount does not move the time within the frame */
-   v30mz_budget_end = now + v30mz_ICount;
+   /* States are only loaded between frames */
+   if(load)
+      v30mz_rewind();
 
    if(!ok)
       return 0;

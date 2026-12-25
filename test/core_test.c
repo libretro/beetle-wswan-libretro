@@ -966,6 +966,35 @@ static void test_interrupts(void)
    stop();
 }
 
+static void test_ports(void)
+{
+   const unsigned char *ram;
+   unsigned pos = begin_program();
+
+   pos = emit_out(pos, 0x40, 0xFE);
+   pos = emit_store(pos, 0x40, 0x1000);
+   pos = emit_out(pos, 0x60, 0x80);
+   pos = emit_out(pos, 0x40, 0xFE);
+   pos = emit_store(pos, 0x40, 0x1001);
+   /* 8000 bytes from 0 to 4000 */
+   pos = emit_out(pos, 0x40, 0x00);
+   pos = emit_out(pos, 0x41, 0x00);
+   pos = emit_out(pos, 0x42, 0x00);
+   pos = emit_out(pos, 0x44, 0x00);
+   pos = emit_out(pos, 0x45, 0x40);
+   pos = emit_out(pos, 0x46, 0x00);
+   pos = emit_out(pos, 0x47, 0x80);
+   pos = emit(pos, "\xC6\x06\x00\x00\x5A", 5);          /* [0] = 5A */
+   pos = emit_wait_line(pos, 1);
+   pos = emit_out(pos, 0x48, 0x80);
+   pos = emit_store(pos, 0x02, 0x1002);
+   ram = run_program(pos, 5);
+   check(ram[0x1000] == 0x00 && ram[0x1001] == 0xFE, "DMA ports need color mode");
+   check(ram[0x4000] == 0x5A, "DMA copies");
+   check(ram[0x1002] == 1 + 0x8000 / 256, "the CPU waits for DMA");
+   stop();
+}
+
 int main(void)
 {
    make_rom(0);
@@ -977,6 +1006,7 @@ int main(void)
    test_rom_image();
    test_cheats();
    test_interrupts();
+   test_ports();
    test_link();
    test_sram_seed();
    printf("%d failure(s)\n", failures);
