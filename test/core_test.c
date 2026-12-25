@@ -27,6 +27,28 @@ static unsigned screen_w, screen_h;
 static output_t out;
 static const char *opt_60hz   = "enabled";
 static const char *opt_rotate = "landscape";
+/* A link bus with a peer that returns every byte sent, LINK_ECHO ticks
+ * after it arrived */
+#define LINK_SPAN  (159 * 256)
+#define LINK_ECHO  100
+#define LINK_QUEUE 16
+
+typedef struct
+{
+   uint64_t tick[LINK_QUEUE];
+   uint64_t local, promise, grant, frame_start;
+   uint64_t last_stamp, min_gap;
+   unsigned char value[LINK_QUEUE];
+   unsigned queued;
+   unsigned sent;
+   unsigned breaches;
+   int cabled;
+   int attached;
+   int started; /* the first advance of this retro_run was made */
+} link_t;
+
+static link_t bus;
+static int offer_link;
 static int lend;
 static int lend_rom;
 static struct retro_game_info_ext rom_ext;
@@ -38,6 +60,111 @@ static void check(int ok, const char *what)
    printf("%s: %s\n", ok ? "ok  " : "FAIL", what);
    if (!ok)
       failures++;
+}
+
+static retro_link_port_t *link_attach(unsigned port, const char *protocol_id,
+      uint64_t clock_rate)
+{
+   if (port != 0 || strcmp(protocol_id, "ws-sio") || clock_rate != 3072000)
+      return NULL;
+   bus.attached = 1;
+   return (retro_link_port_t*)&bus;
+}
+
+static void link_detach(retro_link_port_t *port)
+{
+   (void)port;
+   bus.attached = 0;
+}
+
+static int link_peers(retro_link_port_t *port, unsigned *count)
+{
+   (void)port;
+   if (count)
+      *count = bus.cabled ? 2 : 0;
+   return bus.cabled ? 0 : -1;
+}
+
+static bool link_send(retro_link_port_t *port, uint64_t tick, unsigned to,
+      const void *buf, size_t len)
+{
+   (void)port;
+   if (tick < bus.promise || to != RETRO_LINK_BROADCAST || len != 1
+         || !bus.cabled || bus.queued == LINK_QUEUE)
+   {
+      bus.breaches++;
+      return false;
+   }
+   if (bus.sent && tick - bus.last_stamp < bus.min_gap)
+      bus.min_gap = tick - bus.last_stamp;
+   bus.last_stamp         = tick;
+   bus.tick[bus.queued]   = tick + LINK_ECHO;
+   bus.value[bus.queued]  = *(const unsigned char*)buf;
+   bus.queued++;
+   bus.sent++;
+   return true;
+}
+
+static const void *link_peek(retro_link_port_t *port, uint64_t *tick,
+      unsigned *from, size_t *len)
+{
+   (void)port;
+   if (len)
+      *len = 0;
+   if (!bus.queued || bus.tick[0] >= bus.grant)
+      return NULL;
+   if (tick)
+      *tick = bus.tick[0];
+   if (from)
+      *from = 1;
+   if (len)
+      *len = 1;
+   return &bus.value[0];
+}
+
+static bool link_recv(retro_link_port_t *port, uint64_t *tick, unsigned *from,
+      void *buf, size_t *len)
+{
+   const unsigned char *msg = (const unsigned char*)link_peek(port, tick, from, NULL);
+   if (!msg)
+      return false;
+   if (buf)
+      *(unsigned char*)buf = *msg;
+   if (len)
+      *len = 1;
+   bus.queued--;
+   memmove(&bus.tick[0], &bus.tick[1], bus.queued * sizeof(bus.tick[0]));
+   memmove(&bus.value[0], &bus.value[1], bus.queued);
+   return true;
+}
+
+static uint64_t link_advance(retro_link_port_t *port, uint64_t local,
+      uint64_t promise, uint64_t request, uint32_t *wake_flags)
+{
+   (void)port;
+   if (wake_flags)
+      *wake_flags = RETRO_LINK_WAKE_NONE;
+   if (!bus.started)
+   {
+      bus.frame_start = local;
+      bus.started     = 1;
+   }
+   else if (local < bus.local || promise < bus.promise
+         || (bus.cabled && local > bus.grant))
+      bus.breaches++;
+   if (promise < local || request > promise || request < local
+         || request > bus.frame_start + LINK_SPAN)
+      bus.breaches++;
+   bus.local   = local;
+   bus.promise = promise;
+   bus.grant   = bus.cabled ? request : RETRO_LINK_UNBOUNDED;
+   return bus.grant;
+}
+
+static void link_advance_multi(struct retro_link_wait *const *waits, unsigned count)
+{
+   (void)waits; (void)count;
+   bus.breaches++;
 }
 
 static bool environ_cb(unsigned cmd, void *data)
@@ -55,6 +182,22 @@ static bool environ_cb(unsigned cmd, void *data)
          else if (!strcmp(var->key, "wswan_gfx_colors"))
             var->value = "16bit";
          return var->value != NULL;
+      }
+      case RETRO_ENVIRONMENT_GET_LINK_INTERFACE:
+      {
+         struct retro_link_interface *link = (struct retro_link_interface*)data;
+         if (!offer_link)
+            return false;
+         link->interface_version = 1;
+         link->attach            = link_attach;
+         link->detach            = link_detach;
+         link->peers             = link_peers;
+         link->send_msg          = link_send;
+         link->recv_msg          = link_recv;
+         link->advance           = link_advance;
+         link->advance_multi     = link_advance_multi;
+         link->peek              = link_peek;
+         return true;
       }
       case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT:
          if (!lend_rom)
@@ -224,6 +367,47 @@ static void make_eeprom_rom(int save_type)
    rom[ROM_SIZE - 5] = (unsigned char)save_type;
 }
 
+/* Sends 0, 1, 2... as fast as the port takes them and stores what arrives
+ * from 3000 on, with the end of it at 1004. With drift, the line count
+ * changes all the time. */
+static void make_serial_rom(int control, int drift)
+{
+   unsigned loop, jump;
+   unsigned pos = begin_program();
+
+   pos  = emit_out(pos, 0xB3, 0x20);
+   pos  = emit_out(pos, 0xB3, control);
+   pos  = emit(pos, "\xBF\x00\x30\x30\xDB", 5);           /* di = 3000; bl = 0 */
+   loop = pos;
+   /* if B3 & 1: [di++] = B1; [1004] = di */
+   pos  = emit(pos, "\xE4\xB3\xA8\x01\x74\x07\xE4\xB1\xAA\x89\x3E\x04\x10", 13);
+   pos  = emit(pos, "\xE4\xB3\xA8\x04\x74", 5);           /* if B3 & 4: */
+   jump = pos++;
+   rom[jump] = (unsigned char)(loop - pos);
+   pos  = emit(pos, "\x88\xD8\xE6\xB1\xFE\xC3", 6);       /* B1 = bl++ */
+   if (drift)
+      pos = emit(pos, "\x88\xD8\x24\x3F\x04\x90\xE6\x16", 8);
+   pos  = emit(pos, "\xEB", 1);
+   rom[pos] = (unsigned char)(loop - (pos + 1));
+}
+
+/* Sends from the send-ready interrupt alone, which has to come although
+ * nothing was sent before. Nothing reads what arrives. [1000] counts. */
+static void make_serial_irq_rom(void)
+{
+   unsigned pos = begin_program();
+
+   pos = emit(pos, "\xC7\x06\x00\x01\x00\x04", 6);        /* vector 40: F000:0400 */
+   pos = emit(pos, "\xC7\x06\x02\x01\x00\xF0", 6);
+   pos = emit_out(pos, 0xB0, 0x40);
+   pos = emit_out(pos, 0xB2, 0x01);
+   pos = emit(pos, "\xBC\x00\x20", 3);                    /* sp = 2000 */
+   pos = emit_out(pos, 0xB3, 0xC0);
+   emit(pos, "\xFB\xF4\xEB\xFD", 4);                      /* sti; hlt; jmp */
+   /* B1 = al; [1000]++; B6 = 1; iret */
+   emit(0x400, "\xE6\xB1\xFF\x06\x00\x10\xB0\x01\xE6\xB6\xCF", 11);
+}
+
 static void start(void)
 {
    struct retro_game_info game;
@@ -257,7 +441,13 @@ static void stop(void)
 static void run(int frames)
 {
    while (frames-- > 0)
+   {
+      bus.started = 0;
       retro_run();
+      /* The frame-end publish */
+      if (bus.attached && bus.local != bus.frame_start + LINK_SPAN)
+         bus.breaches++;
+   }
 }
 
 static int is_filled(const unsigned char *p, size_t len, int val)
@@ -516,6 +706,110 @@ static void test_cheats(void)
    stop();
 }
 
+/* Bytes stored by make_serial_rom()'s program, -1 if one is out of order */
+static int serial_received(void)
+{
+   const unsigned char *ram = (const unsigned char*)
+      retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   int end = ram[0x1004] | (ram[0x1005] << 8);
+   int i;
+
+   for (i = 0x3000; i < end; i++)
+      if (ram[i] != (unsigned char)(i - 0x3000))
+         return -1;
+   return end ? end - 0x3000 : 0;
+}
+
+static void start_linked(int cabled)
+{
+   memset(&bus, 0, sizeof(bus));
+   bus.cabled  = cabled;
+   bus.min_gap = LINK_SPAN;
+   offer_link  = 1;
+   start();
+}
+
+static void stop_linked(void)
+{
+   stop();
+   offer_link = 0;
+}
+
+static void test_link(void)
+{
+   struct retro_system_av_info av;
+   const unsigned char *ram;
+   unsigned char *state, *later;
+   size_t size;
+   link_t saved;
+   output_t direct;
+   int received;
+
+   make_serial_rom(0x80, 0);
+   start();
+   run(20);
+   check(!bus.attached && serial_received() == 0, "nothing is received without a cable");
+   stop();
+
+   start_linked(1);
+   retro_get_system_av_info(&av);
+   check(bus.attached && av.timing.fps > 75.0, "linked consoles run at 75Hz");
+   run(50);
+   received = serial_received();
+   /* 50 * 40704 ticks at 3200 a byte */
+   check(received >= 630 && received <= 636, "9600 baud stream arrives whole and in order");
+   check(bus.min_gap >= 3200, "9600 baud bytes are ten bits apart");
+   check(!bus.breaches, "9600 baud keeps to the link contract");
+   check(out.video_frames == 50, "one video frame per retro_run while linked");
+   stop_linked();
+   check(!bus.attached, "port is detached with the game");
+
+   make_serial_rom(0xC0, 1);
+   start_linked(1);
+   run(40);
+   received = serial_received();
+   /* 40 * 40704 ticks at 800 a byte, less what the program itself takes */
+   check(received >= 1900 && received <= 2036, "38400 baud stream arrives whole and in order");
+   check(bus.min_gap >= 800 && !bus.breaches, "38400 baud keeps to the link contract");
+
+   size  = retro_serialize_size();
+   state = (unsigned char*)malloc(size);
+   later = (unsigned char*)malloc(size);
+   retro_serialize(state, size);
+   saved = bus;
+   memset(&out, 0, sizeof(out));
+   run(30);
+   direct = out;
+   retro_serialize(later, size);
+   retro_unserialize(state, size);
+   bus = saved;
+   memset(&out, 0, sizeof(out));
+   run(30);
+   retro_serialize(state, size);
+   check(!memcmp(state, later, size) && out.audio_hash == direct.audio_hash,
+         "rollback reproduces a linked session");
+   check(out.video_frames == 30 && !bus.breaches, "frames that drift keep to the span");
+   free(state);
+   free(later);
+
+   received   = serial_received();
+   bus.cabled = 0;
+   run(5);
+   bus.queued = 0;
+   bus.cabled = 1;
+   run(5);
+   check(serial_received() == -1 && !bus.breaches, "bytes are lost while the cable is out");
+   stop_linked();
+
+   make_serial_irq_rom();
+   start_linked(1);
+   run(10);
+   ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   check((ram[0x1000] | (ram[0x1001] << 8)) >= 470, "send-ready interrupt is a level");
+   check(bus.sent >= 470 && !bus.breaches, "interrupt driven sending runs at full rate");
+   stop_linked();
+}
+
 int main(void)
 {
    make_rom(0);
@@ -526,6 +820,7 @@ int main(void)
    test_eeprom();
    test_rom_image();
    test_cheats();
+   test_link();
    printf("%d failure(s)\n", failures);
    return failures != 0;
 }

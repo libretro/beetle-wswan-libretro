@@ -489,14 +489,16 @@ static void wsScanline(uint16 *target, int step, int depth)
    }
 }
 
-/* Draws up to and including the current line. A write to LCDVtotal during
+/* Draws up to and including the current line, or the last one in vblank. A write to LCDVtotal during
  * vblank can make the line counter wrap past the first lines of a frame;
- * those are drawn along with the line it lands on. */
+ * those are drawn along with the line it lands on, as are lines that were
+ * skipped or need to be drawn again. */
 static void DrawLines(MDFN_Surface *surface)
 {
    uint8 line = wsLine;
+   uint8 end  = (line < 144) ? line + 1 : 144;
 
-   for(wsLine = NextLine; wsLine <= line; wsLine++)
+   for(wsLine = NextLine; wsLine < end; wsLine++)
    {
       int32 offset = wsLine * surface->pitch;
 
@@ -510,11 +512,21 @@ static void DrawLines(MDFN_Surface *surface)
    wsLine   = line;
 }
 
+bool wsAtFrameStart(void)
+{
+   return wsLine == 0 && NextLine == 0;
+}
+
+void wsRedrawFrame(void)
+{
+   NextLine = 0;
+}
+
 bool wsExecuteLine(MDFN_Surface *surface, bool skip)
 {
    bool ret = false;
 
-   if(wsLine < 144 && !skip)
+   if(wsLine <= 144 && !skip)
       DrawLines(surface);
 
    Comm_Process();
@@ -565,19 +577,19 @@ bool wsExecuteLine(MDFN_Surface *surface, bool skip)
       }
    }
 
-   v30mz_execute(128);
+   Comm_Execute(128);
    WSwan_CheckSoundDMA();
 
 
 #define MAX(a,b) ((a >= b) ? a : b)
 
 
-   v30mz_execute(96);
+   Comm_Execute(96);
    wsLine = (wsLine + 1) % (MAX(144, LCDVtotal) + 1);
    if(wsLine == LineCompare)
       WSwan_Interrupt(WSINT_LINE_HIT);
 
-   v30mz_execute(32);
+   Comm_Execute(32);
    WSwan_RTCClock(256);
 
    return(ret);
@@ -763,6 +775,7 @@ int WSwan_GfxStateAction(StateMem *sm, int load, int data_only)
             wsMonoPal[i][j] &= 0x7;
 
       wsSetVideo(VideoMode >> 5, true);
+      wsRedrawFrame();
    }
 
    return(1);

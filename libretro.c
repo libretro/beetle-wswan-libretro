@@ -69,6 +69,10 @@ static unsigned rotate_joymap = 0;
 
 /* Frame storage for when the frontend does not lend a framebuffer */
 static uint16_t *frame_buf = NULL;
+/* While the link port is attached, a retro_run can end within a frame, so
+ * there are two of them: one can be shown while the next is begun. This is
+ * the one frames are drawn to. */
+static unsigned frame_buf_index = 0;
 
 #define RETRO_60HZ_FPS         ((4.0 * MEDNAFEN_CORE_TIMING_FPS) / 5.0)
 #define RETRO_60HZ_CYCLE_INDEX 4
@@ -428,7 +432,7 @@ static void *frame_acquire(MDFN_Surface *surface, bool borrow, size_t *pitch)
    bool rotated    = rotate_tall && !hw_rotate_enabled;
    unsigned width  = rotated ? FB_HEIGHT : FB_WIDTH;
    unsigned height = rotated ? FB_WIDTH  : FB_HEIGHT;
-   void *data      = frame_buf;
+   void *data      = frame_buf + frame_buf_index * (FB_WIDTH * FB_HEIGHT * 2);
    int32_t row;
 
    *pitch          = width * RETRO_PIX_BYTES;
@@ -483,8 +487,40 @@ static void *frame_acquire(MDFN_Surface *surface, bool borrow, size_t *pitch)
    return data;
 }
 
-static void Emulate(EmulateSpecStruct *espec,
-      int skip_frame, int update_sample_rate)
+/* Runs the fixed span of a retro_run while the link port is attached. It
+ * usually is one frame, but LCDVtotal can make the two drift apart. Returns
+ * the last frame finished within it and its pitch, or NULL if there is none. */
+static void *run_link_span(MDFN_Surface *surface, bool skip,
+      void *frame, size_t *pitch)
+{
+   unsigned line;
+   void *shown        = NULL;
+   size_t shown_pitch = *pitch;
+
+   Comm_LinkFrameStart();
+
+   for (line = 0; line < COMM_SPAN_LINES; line++)
+   {
+      if (!wsExecuteLine(surface, skip))
+         continue;
+
+      shown       = frame;
+      shown_pitch = *pitch;
+
+      /* Leave it alone from here on */
+      frame_buf_index ^= 1;
+      frame            = frame_acquire(surface, false, pitch);
+   }
+
+   Comm_LinkFrameEnd();
+
+   *pitch = shown_pitch;
+   return shown;
+}
+
+/* Returns the picture to show, NULL to repeat the last one. */
+static void *Emulate(EmulateSpecStruct *espec,
+      int skip_frame, int update_sample_rate, void *frame, size_t *pitch)
 {
    espec->skip             = skip_frame;
    espec->SoundBufSize     = 0;
@@ -496,7 +532,10 @@ static void Emulate(EmulateSpecStruct *espec,
 
    cheats_apply();
 
-   while (!wsExecuteLine(espec->surface, espec->skip));
+   if (Comm_LinkAttached())
+      frame = run_link_span(espec->surface, espec->skip != 0, frame, pitch);
+   else
+      while (!wsExecuteLine(espec->surface, espec->skip));
 
    /* Anything that does not fit stays in the resampler */
    espec->SoundBufSize = WSwan_SoundFlush(audio_buf + audio_buf_write,
@@ -509,6 +548,8 @@ static void Emulate(EmulateSpecStruct *espec,
    audio_buf_write += espec->SoundBufSize << 1;
 
    v30mz_timestamp = 0;
+
+   return skip_frame ? NULL : frame;
 }
 
 #if 0
@@ -759,6 +800,10 @@ int StateAction(StateMem *sm, int load, int data_only)
    if(!WSwan_EEPROMStateAction(sm, load, data_only))
       return 0;
 
+   /* States from before send-ready was a level do not have it asserted */
+   if(load)
+      Comm_UpdateInterrupts();
+
    /* Presentation-chain state that affects reproducibility:
     * the audio low-pass filter's IIR accumulators, and the 60Hz
     * pulldown cadence plus its cached-audio backlog. The 60Hz
@@ -884,6 +929,9 @@ static void check_depth(void)
 
 static void rotate_display(void)
 {
+   /* A frame in progress has been drawn the other way round */
+   wsRedrawFrame();
+
    if (hw_rotate_enabled)
    {
       struct retro_game_geometry new_geom = {
@@ -1094,7 +1142,9 @@ static void check_variables(int startup)
    {
       bool old_value = retro_60hz_enabled;
 
-      if (!strcmp(var.value, "disabled"))
+      /* Every retro_run has to cover the same emulated time while the link
+       * port is attached, which leaves no room for a pulldown cadence */
+      if (!strcmp(var.value, "disabled") || Comm_LinkAttached())
          retro_60hz_enabled = false;
       else if (!strcmp(var.value, "enabled"))
          retro_60hz_enabled = true;
@@ -1217,6 +1267,7 @@ bool retro_load_game(const struct retro_game_info *info)
    const struct retro_game_info_ext *info_ext = NULL;
    const uint8_t *rom_data;
    size_t rom_len;
+   size_t frame_buf_size;
    bool persistent = false;
    const unsigned rot_angle = 0;
 
@@ -1258,10 +1309,15 @@ bool retro_load_game(const struct retro_game_info *info)
 
    chee = (uint8 *)&input_buf;
 
+   frame_buf_size  = FB_WIDTH * FB_HEIGHT * sizeof(uint32_t);
+   if (Comm_LinkAttach(environ_cb))
+      frame_buf_size *= 2;
+   frame_buf_index = 0;
+
 #if defined(_3DS)
-   frame_buf = (uint16_t*)linearMemAlign(FB_WIDTH * FB_HEIGHT * sizeof(uint32_t), 128);
+   frame_buf = (uint16_t*)linearMemAlign(frame_buf_size, 128);
 #else
-   frame_buf = (uint16_t*)calloc(1, FB_WIDTH * FB_HEIGHT * sizeof(uint32_t));
+   frame_buf = (uint16_t*)calloc(1, frame_buf_size);
 #endif
 
    if (!frame_buf)
@@ -1276,6 +1332,8 @@ bool retro_load_game(const struct retro_game_info *info)
    rotate_joymap = 0;
 
    check_variables(false);
+   /* The frontend has yet to ask for the timing this may have changed */
+   update_video = false;
 
    retro_60hz_init();
 
@@ -1286,6 +1344,7 @@ bool retro_load_game(const struct retro_game_info *info)
    return true;
 
 error:
+   Comm_LinkDetach();
    CloseGame();
    frame_buf_free();
    return false;
@@ -1293,6 +1352,7 @@ error:
 
 void retro_unload_game(void)
 {
+   Comm_LinkDetach();
    CloseGame();
 
    frame_buf_free();
@@ -1427,9 +1487,11 @@ void retro_run(void)
    }
 
    /* A borrowed framebuffer does not survive the video driver being
-    * reinitialised by SET_SYSTEM_AV_INFO below */
+    * reinitialised by SET_SYSTEM_AV_INFO below, nor this retro_run. Only
+    * with the link port attached can a frame take more than one. */
    frame        = frame_acquire(&surface,
-         !skip_frame && !update_audio && !update_video, &pitch);
+         !skip_frame && !update_audio && !update_video &&
+         (!Comm_LinkAttached() || wsAtFrameStart()), &pitch);
    spec.surface = &surface;
 
    if (retro_60hz_enabled)
@@ -1442,17 +1504,17 @@ void retro_run(void)
       /* Emulate 'force skipped frame' */
       if (retro_60hz_counter == 0)
       {
-         Emulate(&spec, 1, update_sample_rate);
+         Emulate(&spec, 1, update_sample_rate, frame, &pitch);
          update_sample_rate = 0;
       }
 
       /* Run 'regular' frame */
-      Emulate(&spec, skip_frame, update_sample_rate);
+      frame = Emulate(&spec, skip_frame, update_sample_rate, frame, &pitch);
 
       retro_60hz_counter++;
    }
    else
-      Emulate(&spec, skip_frame, update_sample_rate);
+      frame = Emulate(&spec, skip_frame, update_sample_rate, frame, &pitch);
 
    if (update_audio || update_video)
    {
@@ -1464,9 +1526,9 @@ void retro_run(void)
    }
 
    if (rotate_tall && !hw_rotate_enabled)
-      video_cb(skip_frame ? NULL : frame, FB_HEIGHT, FB_WIDTH, pitch);
+      video_cb(frame, FB_HEIGHT, FB_WIDTH, pitch);
    else
-      video_cb(skip_frame ? NULL : frame, FB_WIDTH, FB_HEIGHT, pitch);
+      video_cb(frame, FB_WIDTH, FB_HEIGHT, pitch);
 
    frames_to_read = (audio_buf_write - audio_buf_read) >> 1;
 

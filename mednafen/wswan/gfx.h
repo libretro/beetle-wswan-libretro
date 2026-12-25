@@ -11,7 +11,13 @@ extern "C" {
 void wsMakeTiles(void);
 void WSWan_TCacheInvalidByAddr(uint32);
 
+/* Returns true on the line after which a frame is complete */
 bool wsExecuteLine(MDFN_Surface *surface, bool skip);
+/* True if the next line is the first of a frame, which is then complete
+ * within 145 lines */
+bool wsAtFrameStart(void);
+/* Draws the frame in progress again from its first line */
+void wsRedrawFrame(void);
 
 void WSwan_SetMonoPalette(int depth, uint32 mono_start, uint32 mono_end);
 
