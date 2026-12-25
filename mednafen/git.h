@@ -10,9 +10,7 @@
 enum
 {
  MDFN_MSC_RESET = 0x01,
- MDFN_MSC_POWER = 0x02,
-
- MDFN_MSC__LAST = 0x3F	/* WARNING: Increasing(or having the enum'd value of a command greater than this :b) this will necessitate a change to the netplay protocol. */
+ MDFN_MSC_POWER = 0x02
 };
 
 typedef struct

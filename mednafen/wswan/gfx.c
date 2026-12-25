@@ -661,7 +661,7 @@ void WSwan_SetPixelFormat(int depth, uint32 mono_start, uint32 mono_end)
 
 void WSwan_GfxReset(void)
 {
-   unsigned u0, u1;
+   unsigned u0;
 
    wsLine=0;
    NextLine=0;

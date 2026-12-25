@@ -5,9 +5,6 @@
 CORE_DIR ?= ..
 CC       ?= gcc
 
-NEED_BPP                 = 16
-NEED_BLIP                = 1
-NEED_STEREO_SOUND        = 1
 FRONTEND_SUPPORTS_RGB565 = 1
 
 include $(CORE_DIR)/Makefile.common

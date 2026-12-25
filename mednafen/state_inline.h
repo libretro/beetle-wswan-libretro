@@ -14,9 +14,6 @@
 #define SFARRAY32N(x, l, n) { (x), (uint32_t)((l) * sizeof(uint32_t)), MDFNSTATE_RLSB32, n }
 #define SFARRAY32(x, l) SFARRAY32N((x), (l), #x)
 
-#define SFARRAY64N(x, l, n) { (x), (uint32_t)((l) * sizeof(uint64_t)), MDFNSTATE_RLSB64, n }
-#define SFARRAY64(x, l) SFARRAY64N((x), (l), #x)
-
 #define SFEND { 0, 0, 0, 0 }
 
 #endif

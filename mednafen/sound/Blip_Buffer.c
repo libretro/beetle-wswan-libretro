@@ -34,14 +34,12 @@ void Blip_Buffer_init(Blip_Buffer* bbuf)
 	bbuf->bass_shift   = 0;
 	bbuf->clock_rate   = 0;
 	bbuf->bass_freq    = 16;
-	bbuf->length       = 0;
 }
 
 void Blip_Buffer_clear(Blip_Buffer* bbuf, int entire_buffer)
 {
 	bbuf->offset      = 0;
 	bbuf->reader_accum = 0;
-	bbuf->modified    = 0;
 	memset(bbuf->buffer, 0, ((entire_buffer ? bbuf->buffer_size
 		: Blip_Buffer_samples_avail(bbuf)) + blip_buffer_extra_) * sizeof(blip_buf_t_));
 }
@@ -69,7 +67,6 @@ blargg_err_t Blip_Buffer_set_sample_rate(Blip_Buffer* bbuf, long new_rate, int m
 
 	/* update things based on the sample rate */
 	bbuf->sample_rate = new_rate;
-	bbuf->length = new_size * 1000 / new_rate - 1;
 	if (bbuf->clock_rate)
 		Blip_Buffer_set_clock_rate(bbuf, bbuf->clock_rate);
 	Blip_Buffer_bass_freq(bbuf, bbuf->bass_freq);
@@ -112,24 +109,12 @@ void Blip_Buffer_end_frame(Blip_Buffer* bbuf,  blip_time_t t)
 	bbuf->offset += t * bbuf->factor;
 }
 
-void Blip_Buffer_remove_silence(Blip_Buffer* bbuf,  long count)
-{
-	bbuf->offset -= (blip_resampled_time_t) count << BLIP_BUFFER_ACCURACY;
-}
-
-long Blip_Buffer_count_samples(Blip_Buffer* bbuf,  blip_time_t t)
-{
-	unsigned long last_sample  = Blip_Buffer_resampled_time(bbuf, t) >> BLIP_BUFFER_ACCURACY;
-	unsigned long first_sample = bbuf->offset >> BLIP_BUFFER_ACCURACY;
-	return (long)(last_sample - first_sample);
-}
-
 void Blip_Buffer_remove_samples(Blip_Buffer* bbuf,  long count)
 {
 	if (count)
 	{
 		long remain;
-		Blip_Buffer_remove_silence(bbuf, count);
+		bbuf->offset -= (blip_resampled_time_t) count << BLIP_BUFFER_ACCURACY;
 
 		/* copy remaining samples to beginning and clear old samples */
 		remain = Blip_Buffer_samples_avail(bbuf) + blip_buffer_extra_;
@@ -166,22 +151,6 @@ long Blip_Buffer_read_samples(Blip_Buffer* bbuf, blip_sample_t* out,
 		Blip_Buffer_remove_samples(bbuf, count);
 	}
 	return count;
-}
-
-void Blip_Buffer_mix_samples(Blip_Buffer* bbuf, blip_sample_t const* in, long count)
-{
-	blip_buf_t_* out = bbuf->buffer + (bbuf->offset >> BLIP_BUFFER_ACCURACY) + blip_widest_impulse_ / 2;
-
-	int const sample_shift = blip_sample_bits - 16;
-	int prev = 0;
-	while (count--)
-	{
-		blip_long s = (blip_long) * in++ << sample_shift;
-		*out += s - prev;
-		prev = s;
-		++out;
-	}
-	*out -= prev;
 }
 
 void Blip_Buffer_save_state(Blip_Buffer* bbuf, Blip_Buffer_state* st)

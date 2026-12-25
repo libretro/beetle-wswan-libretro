@@ -26,11 +26,9 @@ typedef blip_long blip_time_t;
 
 /* Output samples are 16-bit signed, with a range of -32768 to 32767 */
 typedef short blip_sample_t;
-enum { blip_sample_max = 32767 };
 
 typedef const char* blargg_err_t;
 typedef blip_u64 blip_resampled_time_t;
-typedef blip_resampled_time_t resampled_time_t;
 typedef blip_time_t blip_buf_t_;
 
 /* Unread samples plus the span of one synthesis step */
@@ -50,8 +48,6 @@ typedef struct
    long sample_rate;
    long clock_rate;
    int bass_freq;
-   int length;
-   int modified;
    blip_buf_t_ buffer[BLIP_BUFFER_MAX + blip_buffer_extra_];
 } Blip_Buffer;
 
@@ -112,22 +108,6 @@ static INLINE long Blip_Buffer_samples_avail(Blip_Buffer* bbuf);
 /* Remove 'count' samples from those waiting to be read */
 void Blip_Buffer_remove_samples(Blip_Buffer* bbuf, long count);
 
-/* Experimental features */
-
-/* Number of raw samples that can be mixed within frame of specified duration. */
-long Blip_Buffer_count_samples(Blip_Buffer* bbuf, blip_time_t duration);
-
-/* Mix 'count' samples from 'buf' into buffer. */
-void Blip_Buffer_mix_samples(Blip_Buffer* bbuf, blip_sample_t const* buf,
-                             long count);
-
-void Blip_Buffer_remove_silence(Blip_Buffer* bbuf, long count);
-
-static INLINE blip_resampled_time_t Blip_Buffer_resampled_time(
-   Blip_Buffer* bbuf, blip_time_t t)
-{
-   return t * bbuf->factor + bbuf->offset;
-}
 blip_resampled_time_t Blip_Buffer_clock_rate_factor(Blip_Buffer* bbuf,
       long clock_rate);
 
@@ -194,16 +174,8 @@ static INLINE void Blip_Synth_offset(Blip_Synth* synth, blip_time_t t, int delta
 /* Get value to pass to BLIP_READER_NEXT() */
 #define BLIP_READER_BASS( blip_buffer ) ((blip_buffer).bass_shift)
 
-/* Constant value to use instead of BLIP_READER_BASS(), for slightly more optimal
- * code at the cost of having no bass control
- */
-#define blip_reader_default_bass 9
-
 /* Current sample */
 #define BLIP_READER_READ( name )        (name##_reader_accum >> (blip_sample_bits - 16))
-
-/* Current raw sample in full internal resolution */
-#define BLIP_READER_READ_RAW( name )    (name##_reader_accum)
 
 /* Advance to next sample */
 #define BLIP_READER_NEXT( name, bass ) \

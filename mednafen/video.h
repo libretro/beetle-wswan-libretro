@@ -43,15 +43,6 @@ extern "C" {
 
 typedef struct
 {
-   unsigned int colorspace;
-   uint8_t r_shift;
-   uint8_t g_shift;
-   uint8_t b_shift;
-   uint8_t a_shift;
-} MDFN_PixelFormat;
-
-typedef struct
-{
    uint16_t *pixels; /* Leftmost pixel of the first line */
    int32_t pitch;    /* Pixels from one line to the next */
    int32_t step;     /* Pixels from one column to the next */

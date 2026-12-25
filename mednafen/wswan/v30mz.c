@@ -40,8 +40,6 @@
 typedef enum { DS1, PS, SS, DS0 } SREGS;
 typedef enum { AW, CW, DW, BW, SP, BP, IX, IY } WREGS;
 
-#define NEC_NMI_INT_VECTOR 2
-
 typedef enum
 {
 #ifdef MSB_FIRST
@@ -67,7 +65,6 @@ typedef enum
 
 /* parameter x = result, y = source 1, z = source 2 */
 
-#define SetTF(x)		(I.TF = (x))
 #define SetIF(x)		(I.IF = (x))
 #define SetDF(x)		(I.DF = (x))
 
@@ -76,12 +73,6 @@ typedef enum
 
 #define SetAF(x,y,z)	(I.AuxVal = ((x) ^ ((y) ^ (z))) & 0x10)
 
-
-
-
-#define SetSF(x)		(I.SignVal = (x))
-#define SetZF(x)		(I.ZeroVal = (x))
-#define SetPF(x)		(I.ParityVal = (x))
 
 #define SetSZPF_Byte(x) (I.SignVal=I.ZeroVal=I.ParityVal=(int8)(x))
 #define SetSZPF_Word(x) (I.SignVal=I.ZeroVal=I.ParityVal=(int16)(x))
@@ -114,8 +105,6 @@ typedef enum
 #define FLAG_O		(I.OverVal!=0)
 
 /************************************************************************/
-
-#define SegBase(Seg) (I.sregs[Seg] << 4)
 
 #define DefaultBase(Seg) ((seg_prefix && (Seg==DS0 || Seg==SS)) ? prefix_base : I.sregs[Seg] << 4)
 
@@ -249,11 +238,6 @@ typedef enum
     }										\
 	I.regs.b[AL] &= 0x0F
 
-#define BIT_NOT								\
-	if (tmp & (1<<tmp2))					\
-		tmp &= ~(1<<tmp2);					\
-	else									\
-		tmp |= (1<<tmp2)
 
 #define XchgAWReg(Reg) 						\
     uint16 tmp; 								\
@@ -418,7 +402,7 @@ static unsigned EA_205(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[IY]+(int16)
 static unsigned EA_206(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_207(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
 
-static unsigned (*GetEA[192])(void)={
+static unsigned (*const GetEA[192])(void)={
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
 	EA_000, EA_001, EA_002, EA_003, EA_004, EA_005, EA_006, EA_007,
@@ -1372,7 +1356,7 @@ static void DoOP(uint8 opcode)
       case 0xdd:
       case 0xde:
       case 0xdf:
-         { GetModRM; CLK(1); } OP_EPILOGUE;
+         { I.pc++; CLK(1); } OP_EPILOGUE;
 
          OP( 0xe0, i_loopne ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (!ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
          OP( 0xe1, i_loope  ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if ( ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
