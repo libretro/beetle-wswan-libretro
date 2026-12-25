@@ -182,7 +182,7 @@ int main(void)
 
    v30mz_init(read_mem, write_mem, read_port, write_port);
 
-   check(cycles_for(poll_op, 1) == 9, "POLL takes 9 cycles");
+   check(cycles_for(poll_op, 1) == 10, "POLL takes 10 cycles");
 
    for (i = 0; i < sizeof(undefined) / sizeof(undefined[0]); i++)
    {

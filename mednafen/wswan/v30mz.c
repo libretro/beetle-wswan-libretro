@@ -220,7 +220,7 @@ typedef enum
 	if (flag)								\
 	{										\
 		I.pc = (uint16)(I.pc+tmp);			\
-		CLK(3);	\
+		CLK(4);	\
 		break;								\
 	}
 
@@ -336,34 +336,34 @@ static uint32 EA;
 static uint16 EO;
 static uint16 E16;
 
-static unsigned EA_000(void) { EO=I.regs.w[BW]+I.regs.w[IX]; EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_001(void) { EO=I.regs.w[BW]+I.regs.w[IY]; EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_002(void) { EO=I.regs.w[BP]+I.regs.w[IX]; EA=DefaultBase(SS)+EO; return EA; }
-static unsigned EA_003(void) { EO=I.regs.w[BP]+I.regs.w[IY]; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_000(void) { CLK(2); EO=I.regs.w[BW]+I.regs.w[IX]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_001(void) { CLK(2); EO=I.regs.w[BW]+I.regs.w[IY]; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_002(void) { CLK(2); EO=I.regs.w[BP]+I.regs.w[IX]; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_003(void) { CLK(2); EO=I.regs.w[BP]+I.regs.w[IY]; EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_004(void) { EO=I.regs.w[IX]; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_005(void) { EO=I.regs.w[IY]; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_006(void) { EO=FETCH; EO+=FETCH<<8; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_007(void) { EO=I.regs.w[BW]; EA=DefaultBase(DS0)+EO; return EA; }
 
-static unsigned EA_100(void) { EO=(I.regs.w[BW]+I.regs.w[IX]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_101(void) { EO=(I.regs.w[BW]+I.regs.w[IY]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_102(void) { EO=(I.regs.w[BP]+I.regs.w[IX]+(int8)FETCH); EA=DefaultBase(SS)+EO; return EA; }
-static unsigned EA_103(void) { EO=(I.regs.w[BP]+I.regs.w[IY]+(int8)FETCH); EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_100(void) { CLK(2); EO=(I.regs.w[BW]+I.regs.w[IX]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_101(void) { CLK(2); EO=(I.regs.w[BW]+I.regs.w[IY]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_102(void) { CLK(2); EO=(I.regs.w[BP]+I.regs.w[IX]+(int8)FETCH); EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_103(void) { CLK(2); EO=(I.regs.w[BP]+I.regs.w[IY]+(int8)FETCH); EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_104(void) { EO=(I.regs.w[IX]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_105(void) { EO=(I.regs.w[IY]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_106(void) { EO=(I.regs.w[BP]+(int8)FETCH); EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_107(void) { EO=(I.regs.w[BW]+(int8)FETCH); EA=DefaultBase(DS0)+EO; return EA; }
 
-static unsigned EA_200(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+I.regs.w[IX]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_201(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+I.regs.w[IY]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
-static unsigned EA_202(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+I.regs.w[IX]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
-static unsigned EA_203(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+I.regs.w[IY]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_200(void) { CLK(2); E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+I.regs.w[IX]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_201(void) { CLK(2); E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+I.regs.w[IY]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
+static unsigned EA_202(void) { CLK(2); E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+I.regs.w[IX]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
+static unsigned EA_203(void) { CLK(2); E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+I.regs.w[IY]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_204(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[IX]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_205(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[IY]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_206(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BP]+(int16)E16; EA=DefaultBase(SS)+EO; return EA; }
 static unsigned EA_207(void) { E16=FETCH; E16+=FETCH<<8; EO=I.regs.w[BW]+(int16)E16; EA=DefaultBase(DS0)+EO; return EA; }
 
-/* Without a memory operand to encode, LEA, LDS, LES and the far jumps and calls
+/* Without a memory operand to encode, LEA, LDS, LES, BOUND and the far jumps and calls
  * add up another pair of registers. */
 static unsigned EA_300(void) { EO=I.regs.w[BW]+I.regs.w[AW]; EA=DefaultBase(DS0)+EO; return EA; }
 static unsigned EA_301(void) { EO=I.regs.w[BW]+I.regs.w[CW]; EA=DefaultBase(DS0)+EO; return EA; }
@@ -423,6 +423,10 @@ static unsigned (*const GetEA[256])(void)={
 #define RegByte(ModRM)  I.regs.b[BYTE_REG(((ModRM) >> 3) & 7)]
 #define RMRegWord(ModRM) I.regs.w[(ModRM) & 7]
 #define RMRegByte(ModRM) I.regs.b[BYTE_REG((ModRM) & 7)]
+
+/* Adding up two registers takes 2 cycles, but these only wait for one:
+ * LEA, LDS, LES and POP */
+#define EA_OVERLAP(ModRM) ((ModRM) < 0xc0 && !((ModRM) & 4))
 
 #define GetRMWord(ModRM) \
 	((ModRM) >= 0xc0 ? RMRegWord(ModRM) : ( (*GetEA[ModRM])(), ReadWord( EA ) ))
@@ -912,7 +916,7 @@ void v30mz_int(uint32 vector, bool IgnoreIF)
       PUSH(I.pc);
       I.pc = (uint16)dest_off;
       I.sregs[PS] = (uint16)dest_seg;
-      CLK(32);
+      CLK(40);
    }
 }
 
@@ -934,6 +938,7 @@ static void nec_interrupt(unsigned int_num)
    PUSH(I.pc);
    I.pc        = (uint16)dest_off;
    I.sregs[PS] = (uint16)dest_seg;
+   CLK(30); /* And 2 for the flags */
 }
 
 static bool CheckInHLT(void)
@@ -963,7 +968,7 @@ static INLINE void i_real_insb(void)
 {
  PutMemB(DS1,I.regs.w[IY], read_port(I.regs.w[DW])); 
  I.regs.w[IY]+= -2 * I.DF + 1; 
- CLK(6); 
+ CLK(5); 
 }
 
 static INLINE void i_real_insw(void)
@@ -971,14 +976,14 @@ static INLINE void i_real_insw(void)
  PutMemB(DS1,I.regs.w[IY],read_port(I.regs.w[DW])); 
  PutMemB(DS1,(I.regs.w[IY]+1)&0xffff,read_port((I.regs.w[DW]+1)&0xffff)); 
  I.regs.w[IY]+= -4 * I.DF + 2; 
- CLK(6); 
+ CLK(5); 
 }
 
 static INLINE void i_real_outsb(void)
 { 
  write_port(I.regs.w[DW],GetMemB(DS0,I.regs.w[IX])); 
  I.regs.w[IX]+= -2 * I.DF + 1; 
- CLK(7); 
+ CLK(5); 
 } 
 
 static INLINE void i_real_outsw(void)
@@ -986,7 +991,7 @@ static INLINE void i_real_outsw(void)
  write_port(I.regs.w[DW],GetMemB(DS0,I.regs.w[IX])); 
  write_port((I.regs.w[DW]+1)&0xffff,GetMemB(DS0,(I.regs.w[IX]+1)&0xffff)); 
  I.regs.w[IX]+= -4 * I.DF + 2; 
- CLK(7); 
+ CLK(5); 
 }
 
 static INLINE void i_real_movsb(void) 
@@ -1100,16 +1105,20 @@ static INLINE bool SetSegPrefix(uint8 opcode)
    return true;
 }
 
+#define REP_START 5
+
 /* We put CHK_ICOUNT *after* the first iteration has completed, to match real behavior. */
-#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; break; }
+/* Takes back what it costs to start over, which only an interrupt does. */
+#define CHK_ICOUNT(cond) if(v30mz_ICount < 0 && (cond)) { I.pc -= seg_prefix ? 3 : 2; CLK(-REP_START); break; }
 
-#define REP_STRING(func) \
-   CLK(5); \
-   if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CHK_ICOUNT(I.regs.w[CW]); } while(I.regs.w[CW] > 0)
+#define REP_STRING(func, cycles) \
+   CLK(REP_START); \
+   if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CLK(cycles); CHK_ICOUNT(I.regs.w[CW]); } while(I.regs.w[CW] > 0)
 
-/* CMPS and SCAS also stop once ZF no longer matches the prefix */
+/* cycles are those a repetition takes longer than the instruction by itself.
+ * CMPS and SCAS also stop once ZF no longer matches the prefix */
 #define REP_STRING_ZF(func, cycles) \
-   CLK(5); \
+   CLK(REP_START); \
    if(I.regs.w[CW]) do { func(); I.regs.w[CW]--; CLK(cycles); CHK_ICOUNT(I.regs.w[CW] && ZF == rep_zf); } while(I.regs.w[CW] > 0 && ZF == rep_zf)
 
 /* Returns false, with nothing executed, if opcode is not a string instruction. */
@@ -1117,20 +1126,20 @@ static bool DoRepString(uint8 opcode, int rep_zf)
 {
    switch(opcode)
    {
-      case 0x6c: REP_STRING(i_real_insb);  break;
-      case 0x6d: REP_STRING(i_real_insw);  break;
-      case 0x6e: REP_STRING(i_real_outsb); break;
-      case 0x6f: REP_STRING(i_real_outsw); break;
-      case 0xa4: REP_STRING(i_real_movsb); break;
-      case 0xa5: REP_STRING(i_real_movsw); break;
-      case 0xa6: REP_STRING_ZF(i_real_cmpsb, 3); break; /* 6 + 3 = 9 */
-      case 0xa7: REP_STRING_ZF(i_real_cmpsw, 3); break; /* 6 + 3 = 9 */
-      case 0xaa: REP_STRING(i_real_stosb); break;
-      case 0xab: REP_STRING(i_real_stosw); break;
-      case 0xac: REP_STRING(i_real_lodsb); break;
-      case 0xad: REP_STRING(i_real_lodsw); break;
-      case 0xae: REP_STRING_ZF(i_real_scasb, 0); break;
-      case 0xaf: REP_STRING_ZF(i_real_scasw, 0); break;
+      case 0x6c: REP_STRING(i_real_insb, 1);  break;
+      case 0x6d: REP_STRING(i_real_insw, 1);  break;
+      case 0x6e: REP_STRING(i_real_outsb, 1); break;
+      case 0x6f: REP_STRING(i_real_outsw, 1); break;
+      case 0xa4: REP_STRING(i_real_movsb, 2); break;
+      case 0xa5: REP_STRING(i_real_movsw, 2); break;
+      case 0xa6: REP_STRING_ZF(i_real_cmpsb, 4); break;
+      case 0xa7: REP_STRING_ZF(i_real_cmpsw, 4); break;
+      case 0xaa: REP_STRING(i_real_stosb, 3); break;
+      case 0xab: REP_STRING(i_real_stosw, 3); break;
+      case 0xac: REP_STRING(i_real_lodsb, 3); break;
+      case 0xad: REP_STRING(i_real_lodsw, 3); break;
+      case 0xae: REP_STRING_ZF(i_real_scasb, 5); break;
+      case 0xaf: REP_STRING_ZF(i_real_scasw, 5); break;
       default:   return false;
    }
    return true;
@@ -1150,17 +1159,13 @@ static int DecodePrefixes(uint8 opcode)
 
          opcode = FETCHOP;
          if(SetSegPrefix(opcode))
-         {
             opcode = FETCHOP;
-            CLK(2);
-         }
          if(DoRepString(opcode, rep_zf))
             return -1;
       }
       else
       {
          SetSegPrefix(opcode);
-         CLK(1);
          opcode = FETCHOP;
       }
 
@@ -1185,9 +1190,9 @@ static void DoGroupFF(uint32 ModRM)
       case 0x00: tmp=GetRMWord(ModRM); tmp1 = tmp+1; I.OverVal = (tmp==0x7fff); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* INC */
       case 0x08: tmp=GetRMWord(ModRM); tmp1 = tmp-1; I.OverVal = (tmp==0x8000); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* DEC */
       case 0x10: tmp=GetRMWord(ModRM); PUSH(I.pc);	I.pc = (uint16)tmp; CLKM(6,5); break; /* CALL */
-      case 0x18: (*GetEA[ModRM])(); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLKM(12,1); break; /* CALL FAR */
-      case 0x20: I.pc = GetRMWord(ModRM); CLKM(5,4); break; /* JMP */
-      case 0x28: (*GetEA[ModRM])(); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLKM(10,1); break; /* JMP FAR */
+      case 0x18: (*GetEA[ModRM])(); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(14); break; /* CALL FAR */
+      case 0x20: I.pc = GetRMWord(ModRM); CLKM(6,4); break; /* JMP */
+      case 0x28: (*GetEA[ModRM])(); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(10); break; /* JMP FAR */
       case 0x30: tmp=GetRMWord(ModRM); PUSH(tmp); CLKM(2,1); break;
       default: /* Undefined, does nothing */
          if(ModRM < 0xc0)
@@ -1197,9 +1202,16 @@ static void DoGroupFF(uint32 ModRM)
    }
 }
 
+/* Where the loop starts within a cache line makes up to 17% of a difference */
+#if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
+#define LOOP_ALIGN __attribute__((aligned(64)))
+#else
+#define LOOP_ALIGN
+#endif
+
 /* Runs instructions until the cycles are used up. They are all executed in
  * this one function, which spares a call and its register saves for each. */
-static void RunOpcodes(void)
+static LOOP_ALIGN void RunOpcodes(void)
 {
    int32 before;
    int prefixed;
@@ -1287,7 +1299,7 @@ dispatch:
          OP( 0x2b, i_sub_r16w ) { DEF_r16w;	SUBW;	RegWord(ModRM)=dst;			CLKM(2,1);	} OP_EPILOGUE;
          OP( 0x2c, i_sub_ald8 ) { DEF_ald8;	SUBB;	I.regs.b[AL]=dst;			CLK(1); 	} OP_EPILOGUE;
          OP( 0x2d, i_sub_axd16) { DEF_axd16;	SUBW;	I.regs.w[AW]=dst;			CLK(1);		} OP_EPILOGUE;
-         OP( 0x2f, i_das      ) { AdjustDecimal(true);						CLK(10);	} OP_EPILOGUE;
+         OP( 0x2f, i_das      ) { AdjustDecimal(true);						CLK(11);	} OP_EPILOGUE;
 
          OP( 0x30, i_xor_br8  ) { DEF_br8;	XORB;	PutbackRMByte(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
          OP( 0x31, i_xor_wr16 ) { DEF_wr16;	XORW;	PutbackRMWord(ModRM,dst);	CLKM(3,1);		} OP_EPILOGUE;
@@ -1363,19 +1375,25 @@ dispatch:
             POP(I.regs.w[DW]);
             POP(I.regs.w[CW]);
             POP(I.regs.w[AW]);
-            CLK(8);
+            CLK(9);
          } OP_EPILOGUE;
 
          OP( 0x62, i_chkind  ) 
          {
             GetModRM;
-            int16 low  = (int16)GetRMWord(ModRM);
-            int16 high = (int16)GetnextRMWord;
-            int16 tmp  = (int16)RegWord(ModRM);
+            int16 low, high;
+            int16 tmp = (int16)RegWord(ModRM);
 
-            CLK(13);
-            if (tmp<low || tmp>high) 
+            (*GetEA[ModRM])();
+            low  = (int16)ReadWord(EA);
+            high = (int16)GetnextRMWord;
+
+            CLK(14);
+            if (tmp<low || tmp>high)
+            {
+               CLK(7);
                nec_interrupt(5);
+            }
          } OP_EPILOGUE;
 
          OP( 0x68, i_push_d16 ) { uint32 tmp;	FETCHuint16(tmp); PUSH(tmp);	CLK(1);	} OP_EPILOGUE;
@@ -1470,7 +1488,7 @@ dispatch:
          OP( 0x8a, i_mov_r8b   ) { GetModRM; uint8 src = GetRMByte(ModRM);	RegByte(ModRM)=src;	CLK(1);	} OP_EPILOGUE;
          OP( 0x8b, i_mov_r16w  ) { GetModRM; uint16 src = GetRMWord(ModRM);	RegWord(ModRM)=src; 	CLK(1); } OP_EPILOGUE;
          OP( 0x8c, i_mov_wsreg ) { GetModRM; PutRMWord(ModRM,I.sregs[(ModRM & 0x18) >> 3]);		CLK(1);	} OP_EPILOGUE;
-         OP( 0x8d, i_lea       ) { GetModRM; (void)(*GetEA[ModRM])(); RegWord(ModRM)=EO; 	CLK(1);	} OP_EPILOGUE;
+         OP( 0x8d, i_lea       ) { GetModRM; (void)(*GetEA[ModRM])(); RegWord(ModRM)=EO; 	CLK(1 - EA_OVERLAP(ModRM));	} OP_EPILOGUE;
          OP( 0x8e, i_mov_sregw ) { GetModRM; uint16 src = GetRMWord(ModRM); CLKM(3,2);
             switch (ModRM & 0x18) {
                case 0x00: I.sregs[DS1] = src; break; /* mov ds1,ew */
@@ -1480,8 +1498,8 @@ dispatch:
             }
          } OP_EPILOGUE;
 
-         OP( 0x8f, i_popw ) { uint16 tmp; GetModRM; POP(tmp); PutRMWord(ModRM,tmp); CLKM(3,1); } OP_EPILOGUE;
-         OP( 0x90, i_nop  ) { CLK(3); } OP_EPILOGUE;
+         OP( 0x8f, i_popw ) { uint16 tmp; GetModRM; POP(tmp); PutRMWord(ModRM,tmp); CLKM(3 - EA_OVERLAP(ModRM),1); } OP_EPILOGUE;
+         OP( 0x90, i_nop  ) { CLK(1); } OP_EPILOGUE;
 
          OP( 0x91, i_xchg_axcx ) { XchgAWReg(CW); CLK(3); } OP_EPILOGUE;
          OP( 0x92, i_xchg_axdx ) { XchgAWReg(DW); CLK(3); } OP_EPILOGUE;
@@ -1498,7 +1516,7 @@ dispatch:
          OP( 0x99, i_cwd       ) { I.regs.w[DW] = (I.regs.b[AH] & 0x80) ? 0xffff : 0;	CLK(1);	} OP_EPILOGUE;
 
          OP( 0x9a, i_call_far  ) { uint32 tmp, tmp2;	FETCHuint16(tmp); FETCHuint16(tmp2); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = (uint16)tmp; I.sregs[PS] = (uint16)tmp2; CLK(10); } OP_EPILOGUE;
-         OP( 0x9b, i_poll      ) { CLK(9); } OP_EPILOGUE; /* POLL pin is held low, so this never waits */
+         OP( 0x9b, i_poll      ) { CLK(10); } OP_EPILOGUE; /* POLL pin is held low, so this never waits */
          OP( 0x9c, i_pushf     ) { i_real_pushf(); } OP_EPILOGUE;
          OP( 0x9d, i_popf      ) { i_real_popf();  } OP_EPILOGUE;
          OP( 0x9e, i_sahf      ) { uint32 tmp = (CompressFlags() & 0xff00) | (I.regs.b[AH] & 0xd5); ExpandFlags(tmp); CLK(4); } OP_EPILOGUE;
@@ -1547,8 +1565,8 @@ dispatch:
 
          OP( 0xc2, i_ret_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); I.regs.w[SP]+=count; CLK(6);  } OP_EPILOGUE;
          OP( 0xc3, i_ret      ) { POP(I.pc); CLK(6);  } OP_EPILOGUE;
-         OP( 0xc4, i_les_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS1] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
-         OP( 0xc5, i_lds_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS0] = GetnextRMWord; CLK(6); } OP_EPILOGUE;
+         OP( 0xc4, i_les_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS1] = GetnextRMWord; CLK((ModRM < 0xc0 ? 6 : 8) - EA_OVERLAP(ModRM)); } OP_EPILOGUE;
+         OP( 0xc5, i_lds_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS0] = GetnextRMWord; CLK((ModRM < 0xc0 ? 6 : 8) - EA_OVERLAP(ModRM)); } OP_EPILOGUE;
          OP( 0xc6, i_mov_bd8  ) { GetModRM; PutImmRMByte(ModRM); CLK(1); } OP_EPILOGUE;
          OP( 0xc7, i_mov_wd16 ) { GetModRM; PutImmRMWord(ModRM); CLK(1); } OP_EPILOGUE;
 
@@ -1557,7 +1575,7 @@ dispatch:
             uint32 nb = FETCH;
             uint32 i, level, frame;
 
-            CLK(19);
+            CLK(8);
             nb += FETCH << 8;
 
             level = FETCH;
@@ -1572,7 +1590,10 @@ dispatch:
                PUSH(tmp);
                CLK(4);
             }
-            if (level) PUSH(frame);
+            if (level) {
+               PUSH(frame);
+               CLK(level > 1 ? 8 : 7);
+            }
 
             I.regs.w[BP]  = frame;
             I.regs.w[SP] -= nb;
@@ -1581,7 +1602,7 @@ dispatch:
          OP( 0xc9, i_leave ) {
             I.regs.w[SP]=I.regs.w[BP];
             POP(I.regs.w[BP]);
-            CLK(2);
+            CLK(3);
          } OP_EPILOGUE;
 
          OP( 0xca, i_retf_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); POP(I.sregs[PS]); I.regs.w[SP]+=count; CLK(9);  } OP_EPILOGUE;
@@ -1589,7 +1610,7 @@ dispatch:
          OP( 0xcc, i_int3      ) { nec_interrupt(3); CLK(9); } OP_EPILOGUE;
          OP( 0xcd, i_int       ) { nec_interrupt(FETCH); CLK(10); } OP_EPILOGUE;
          OP( 0xce, i_into      ) { if (FLAG_O) { nec_interrupt(4); CLK(13); } else CLK(6); } OP_EPILOGUE;
-         OP( 0xcf, i_iret      ) { POP(I.pc); POP(I.sregs[PS]); i_real_popf(); CLK(10);  } OP_EPILOGUE;
+         OP( 0xcf, i_iret      ) { POP(I.pc); POP(I.sregs[PS]); i_real_popf(); CLK(7);  } OP_EPILOGUE;
 
          OP( 0xd0, i_rotshft_b ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, 1); PutbackRMByte(ModRM,(uint8)dst); CLKM(3,1); } OP_EPILOGUE;
          OP( 0xd1, i_rotshft_w ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, 1); PutbackRMWord(ModRM,(uint16)dst); CLKM(3,1); } OP_EPILOGUE;
@@ -1601,7 +1622,7 @@ dispatch:
             uint8 base = FETCH;
             uint8 val  = I.regs.b[AL];
 
-            CLK(17);
+            CLK(16);
             if(base)
             {
                I.regs.b[AH] = val / base;
@@ -1625,7 +1646,7 @@ dispatch:
             I.regs.w[AW] = dst;
             CLK(6);
          } OP_EPILOGUE;
-         OP( 0xd6, i_setalc ) { I.regs.b[AL] = (CF)?0xff:0x00; CLK(3);  } OP_EPILOGUE;
+         OP( 0xd6, i_setalc ) { I.regs.b[AL] = (CF)?0xff:0x00; CLK(8);  } OP_EPILOGUE;
          OP( 0xd7, i_trans  ) { uint32 dest = (I.regs.w[BW]+I.regs.b[AL])&0xffff; I.regs.b[AL] = GetMemB(DS0, dest); CLK(5); } OP_EPILOGUE;
 
       case 0xd8:
@@ -1642,21 +1663,21 @@ dispatch:
          OP( 0xe1, i_loope  ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if ( ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
          OP( 0xe2, i_loop   ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(5);  } else CLK(2); } OP_EPILOGUE;
          OP( 0xe3, i_jcxz   ) { int8 disp = (int8)FETCH; if (I.regs.w[CW] == 0) { I.pc = (uint16)(I.pc+disp);  CLK(4);  } else CLK(1); } OP_EPILOGUE;
-         OP( 0xe4, i_inal   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); CLK(6);				     	} OP_EPILOGUE;
-         OP( 0xe5, i_inax   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(6); 	} OP_EPILOGUE;
-         OP( 0xe6, i_outal  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); CLK(6);				     	} OP_EPILOGUE;
-         OP( 0xe7, i_outax  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); CLK(6);	} OP_EPILOGUE;
+         OP( 0xe4, i_inal   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); CLK(7);				     	} OP_EPILOGUE;
+         OP( 0xe5, i_inax   ) { uint8 port = FETCH; I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(7); 	} OP_EPILOGUE;
+         OP( 0xe6, i_outal  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); CLK(7);				     	} OP_EPILOGUE;
+         OP( 0xe7, i_outax  ) { uint8 port = FETCH; write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); CLK(7);	} OP_EPILOGUE;
 
          OP( 0xe8, i_call_d16 ) { uint32 tmp; FETCHuint16(tmp); PUSH(I.pc); I.pc = (uint16)(I.pc+(int16)tmp); CLK(5); } OP_EPILOGUE;
          OP( 0xe9, i_jmp_d16  ) { uint32 tmp; FETCHuint16(tmp); I.pc = (uint16)(I.pc+(int16)tmp); CLK(4); } OP_EPILOGUE;
          OP( 0xea, i_jmp_far  ) { uint32 tmp,tmp1; FETCHuint16(tmp); FETCHuint16(tmp1); I.sregs[PS] = (uint16)tmp1; I.pc = (uint16)tmp; CLK(7);  } OP_EPILOGUE;
          OP( 0xeb, i_jmp_d8   ) { int tmp = (int)((int8)FETCH); CLK(4);I.pc = (uint16)(I.pc+tmp); } OP_EPILOGUE;
 
-         OP( 0xec, i_inaldx   ) { I.regs.b[AL] = read_port(I.regs.w[DW]); CLK(6);} OP_EPILOGUE;
-         OP( 0xed, i_inaxdx   ) { uint32 port = I.regs.w[DW];	I.regs.b[AL] = read_port(port);	I.regs.b[AH] = read_port(port+1); CLK(6); } OP_EPILOGUE;
+         OP( 0xec, i_inaldx   ) { I.regs.b[AL] = read_port(I.regs.w[DW]); CLK(5);} OP_EPILOGUE;
+         OP( 0xed, i_inaxdx   ) { uint32 port = I.regs.w[DW];	I.regs.b[AL] = read_port(port);	I.regs.b[AH] = read_port(port+1); CLK(5); } OP_EPILOGUE;
 
-         OP( 0xee, i_outdxal  ) { write_port(I.regs.w[DW], I.regs.b[AL]); CLK(6); } OP_EPILOGUE;
-         OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW];	write_port(port, I.regs.b[AL]);	write_port(port+1, I.regs.b[AH]); CLK(6); } OP_EPILOGUE;
+         OP( 0xee, i_outdxal  ) { write_port(I.regs.w[DW], I.regs.b[AL]); CLK(5); } OP_EPILOGUE;
+         OP( 0xef, i_outdxax  ) { uint32 port = I.regs.w[DW];	write_port(port, I.regs.b[AL]);	write_port(port+1, I.regs.b[AH]); CLK(5); } OP_EPILOGUE;
 
          /* Segment overrides, BUSLOCK, REPNE and REPE */
       case 0x26:
@@ -1674,7 +1695,7 @@ dispatch:
          }
          OP_EPILOGUE;
 
-         OP( 0xf4, i_hlt ) { InHLT = true; CheckInHLT(); } OP_EPILOGUE;
+         OP( 0xf4, i_hlt ) { CLK(12); InHLT = true; CheckInHLT(); } OP_EPILOGUE;
 
          OP( 0xf5, i_cmc ) { I.CarryVal = !CF; CLK(4); } OP_EPILOGUE;
          OP( 0xf6, i_f6pre ) { uint32 tmp;
@@ -1687,8 +1708,8 @@ dispatch:
                case 0x18: { uint32 src = tmp, dst = 0; SUBB; PutbackRMByte(ModRM,(uint8)dst); } CLKM(3,1); break; /* NEG */
                case 0x20: I.regs.w[AW] = Mul8(I.regs.b[AL], tmp, false); CLKM(4,3); break; /* MULU */
                case 0x28: I.regs.w[AW] = Mul8(I.regs.b[AL], tmp, true); CLKM(4,3); break; /* MUL */
-               case 0x30: if(!Div8(tmp, false)) nec_interrupt(0); CLKM(16,15); break;
-               case 0x38: if(!Div8(tmp, true)) nec_interrupt(0); CLKM(18,17); break;
+               case 0x30: if(Div8(tmp, false)) CLKM(16,15) else { CLK(17); nec_interrupt(0); } break;
+               case 0x38: if(Div8(tmp, true)) CLKM(18,17) else { CLK(20); nec_interrupt(0); } break;
             }
          } OP_EPILOGUE;
 
@@ -1701,8 +1722,8 @@ dispatch:
                case 0x18: { uint32 src = tmp, dst = 0; SUBW; PutbackRMWord(ModRM,(uint16)dst); } CLKM(3,1); break; /* NEG */
                case 0x20: tmp = Mul16(I.regs.w[AW], tmp, false); I.regs.w[AW] = tmp; I.regs.w[DW] = tmp >> 16; CLKM(4,3); break; /* MULU */
                case 0x28: tmp = Mul16(I.regs.w[AW], tmp, true); I.regs.w[AW] = tmp; I.regs.w[DW] = tmp >> 16; CLKM(4,3); break; /* MUL */
-               case 0x30: if(!Div16(tmp, false)) nec_interrupt(0); CLKM(24,23); break;
-               case 0x38: if(!Div16(tmp, true)) nec_interrupt(0); CLKM(25,24); break;
+               case 0x30: if(Div16(tmp, false)) CLKM(24,23) else { CLK(17); nec_interrupt(0); } break;
+               case 0x38: if(Div16(tmp, true)) CLKM(25,24) else { CLK(20); nec_interrupt(0); } break;
             }
          } OP_EPILOGUE;
 
