@@ -22,6 +22,8 @@ typedef struct
 } output_t;
 
 static unsigned char rom[ROM_SIZE];
+static const unsigned char *image = rom; /* What start() loads */
+static size_t image_size = ROM_SIZE;
 static unsigned char lent[LENT_ROWS * LENT_PITCH];
 static unsigned short screen[224 * 224];
 static unsigned screen_w, screen_h;
@@ -458,8 +460,8 @@ static void start(void)
 
    memset(&game, 0, sizeof(game));
    game.path = "test.ws";
-   game.data = rom;
-   game.size = sizeof(rom);
+   game.data = image;
+   game.size = image_size;
 
    retro_set_environment(environ_cb);
    retro_set_video_refresh(video_cb);
@@ -1378,6 +1380,171 @@ static void test_ports(void)
    stop();
 }
 
+/* [addr] = val */
+static unsigned emit_poke(unsigned pos, int addr, int val)
+{
+   pos        = emit(pos, "\xC6\x06", 2);
+   rom[pos++] = (unsigned char)addr;
+   rom[pos++] = (unsigned char)(addr >> 8);
+   rom[pos++] = (unsigned char)val;
+   return pos;
+}
+
+/* es:[to] = [from] */
+static unsigned emit_peek(unsigned pos, int from, int to)
+{
+   rom[pos++] = 0xA0;
+   rom[pos++] = (unsigned char)from;
+   rom[pos++] = (unsigned char)(from >> 8);
+   pos        = emit(pos, "\x26\xA2", 2);
+   rom[pos++] = (unsigned char)to;
+   rom[pos++] = (unsigned char)(to >> 8);
+   return pos;
+}
+
+static unsigned emit_flash_command(unsigned pos, int command)
+{
+   pos = emit_poke(pos, 0x0AAA, 0xAA);
+   pos = emit_poke(pos, 0x0555, 0x55);
+   return emit_poke(pos, 0x0AAA, command);
+}
+
+/* The start of a program at F000:0100 that copies itself to RAM and goes on
+ * there, as it cannot run from ROM while that is switched */
+static unsigned begin_ram_program(void)
+{
+   memset(rom, 0x90, ROM_SIZE);
+   /* cld; cli; ax = es = ss = 0; ds = F000; si = di = 0; cx = 400; rep movsw;
+    * ds = 0; jmp 0000:0200 */
+   emit(0x100, "\xFC\xFA\x31\xC0\x8E\xC0\x8E\xD0\xB8\x00\xF0\x8E\xD8\x31\xF6\x31\xFF"
+         "\xB9\x00\x04\xF3\xA5\x31\xC0\x8E\xD8\xEA\x00\x02\x00\x00", 31);
+   return 0x200;
+}
+
+static void test_wonderwitch(void)
+{
+   static const unsigned char footer[16] = {
+      0xEA, 0x00, 0x01, 0x00, 0xF0, 0x00, 0x43, 0x01,
+      0xB7, 0x00, 0x02, 0x04, 0x04, 0x01, 0x6E, 0x6B
+   };
+   static unsigned char flash[0x80000];
+   const unsigned char *ram, *save;
+   unsigned i;
+   unsigned pos = begin_ram_program();
+
+   pos = emit_out(pos, 0xC1, 0x01);
+   pos = emit(pos, "\xB8\x00\x10\x8E\xD8", 5);           /* ds = 1000 */
+   pos = emit_poke(pos, 0x0010, 0x77);                    /* SRAM */
+   pos = emit_out(pos, 0xCE, 0x01);
+   pos = emit_flash_command(pos, 0x80);
+   pos = emit_flash_command(pos, 0x00);                   /* not an erase command */
+   pos = emit_peek(pos, 0x0010, 0x1000);
+   pos = emit_flash_command(pos, 0x80);
+   pos = emit_poke(pos, 0x0AAA, 0xAA);
+   pos = emit_poke(pos, 0x0555, 0x55);
+   pos = emit_poke(pos, 0x0000, 0x30);                    /* erase 10000-1FFFF */
+   pos = emit_flash_command(pos, 0xA0);
+   pos = emit_poke(pos, 0x0010, 0x5A);
+   pos = emit_flash_command(pos, 0xA0);
+   pos = emit_poke(pos, 0x0010, 0x0F);
+   pos = emit_poke(pos, 0x0011, 0x00);                    /* not a command */
+   pos = emit_flash_command(pos, 0x90);
+   pos = emit_peek(pos, 0x0000, 0x1001);
+   pos = emit_peek(pos, 0x0002, 0x1002);
+   pos = emit(pos, "\xB8\x00\x20\x8E\xD8", 5);           /* ds = 2000 */
+   pos = emit_peek(pos, 0x0003, 0x1003);
+   pos = emit(pos, "\xB8\x00\x10\x8E\xD8", 5);
+   pos = emit_poke(pos, 0x0000, 0xF0);
+   pos = emit_flash_command(pos, 0x20);
+   pos = emit_poke(pos, 0x0000, 0xA0);
+   pos = emit_poke(pos, 0x0020, 0x33);
+   pos = emit_poke(pos, 0x0000, 0xA0);
+   pos = emit_poke(pos, 0x0021, 0x44);
+   pos = emit_poke(pos, 0x0000, 0x90);
+   pos = emit_poke(pos, 0x0000, 0xF0);
+   pos = emit_peek(pos, 0x0021, 0x1004);
+   pos = emit_out(pos, 0xC1, 0x07);
+   pos = emit_flash_command(pos, 0x80);
+   pos = emit_poke(pos, 0x0AAA, 0xAA);
+   pos = emit_poke(pos, 0x0555, 0x55);
+   pos = emit_poke(pos, 0x3000, 0x30);                    /* erase 72000-73FFF */
+   pos = emit_out(pos, 0xC1, 0x01);
+   pos = emit_out(pos, 0xCE, 0x00);
+   pos = emit_peek(pos, 0x0010, 0x1005);
+   emit(pos, "\xEB\xFE", 2);
+
+   memset(flash, 0x5F, sizeof(flash));
+   memcpy(flash + 0x70000, rom, ROM_SIZE);
+   memset(flash + 0x71000, 0x5F, 0xF000);
+   memcpy(flash + 0x70000, "ELISA", 5);
+   memcpy(flash + sizeof(flash) - 16, footer, 16);
+   image      = flash;
+   image_size = sizeof(flash);
+   start();
+   run(5);
+   ram  = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+   save = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) + 0x40000;
+   check(retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) == 0x40000 + 0x80000, "WonderWitch saves its flash");
+   check(ram[0x1000] == 0x5F && ram[0x1005] == 0x77, "port CE selects SRAM or flash");
+   check(ram[0x1001] == 0x04 && ram[0x1002] == 0x0C && ram[0x1003] == 0x22, "flash tells its type");
+   check(save[0x0FFFF] == 0x5F && save[0x10000] == 0xFF && save[0x1FFFF] == 0xFF && save[0x20000] == 0x5F,
+         "flash is erased by the sector");
+   for (i = 0x71FFF; i < 0x74002 && save[i] == (i < 0x72000 || i >= 0x74000 ? 0x5F : 0xFF); i++);
+   check(i == 0x74002, "the last sectors of flash are smaller");
+   check(save[0x10010] == 0x0A && save[0x10011] == 0xFF, "programming flash clears bits");
+   check(save[0x10020] == 0x33 && save[0x10021] == 0x44 && ram[0x1004] == 0x44, "flash can be programmed fast");
+   stop();
+   image      = rom;
+   image_size = sizeof(rom);
+}
+
+/* 32MB, of which the lower half is out of reach without the Bandai 2003 */
+static void test_mapper(void)
+{
+   const size_t size    = 0x2000000;
+   unsigned char *large = (unsigned char*)calloc(1, size);
+   unsigned char *end   = large + size;
+   const unsigned char *ram;
+   int mapper;
+   unsigned pos = begin_ram_program();
+
+   pos = emit_out(pos, 0xD2, 0x05);
+   pos = emit_out(pos, 0xD3, 0x00);
+   pos = emit_out(pos, 0xC3, 0x05);
+   pos = emit_out(pos, 0xCF, 0x10);
+   pos = emit(pos, "\xB8\x00\x20\x8E\xD8", 5);           /* ds = 2000 */
+   pos = emit_peek(pos, 0, 0x1000);
+   pos = emit(pos, "\xB8\x00\x30\x8E\xD8", 5);
+   pos = emit_peek(pos, 0, 0x1001);
+   pos = emit(pos, "\xB8\x00\x40\x8E\xD8", 5);
+   pos = emit_peek(pos, 0, 0x1002);
+   emit(pos, "\xEB\xFE", 2);
+
+   memcpy(end - ROM_SIZE, rom, ROM_SIZE);
+   memset(end - 16, 0, 16);
+   memcpy(end - 16, "\xEA\x00\x01\x00\xF0", 5);
+   large[0x005 << 16] = 0x11;
+   large[0x105 << 16] = 0x22;
+   large[0x104 << 16] = 0x33;
+   image      = large;
+   image_size = size;
+   for (mapper = 1; mapper >= 0; mapper--)
+   {
+      end[-3] = (unsigned char)mapper;
+      start();
+      run(5);
+      ram = (const unsigned char*)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+      if (mapper)
+         check(ram[0x1000] == 0x11 && ram[0x1001] == 0x22 && ram[0x1002] == 0x33, "ROM above 16MB is within reach");
+      else
+         check(ram[0x1000] != 0x11 && ram[0x1002] != 0x33, "the Bandai 2001 has no more bank registers");
+      stop();
+   }
+   image      = rom;
+   image_size = sizeof(rom);
+   free(large);
+}
+
 static void test_clock_save(void)
 {
    static const unsigned char before[8] = { 0x24, 0x02, 0x28, 0x03, 0x23, 0x59, 0x58, 0x40 };
@@ -1436,6 +1603,8 @@ int main(void)
    test_linked_video();
    test_link();
    test_sram_seed();
+   test_wonderwitch();
+   test_mapper();
    test_clock_save();
    printf("%d failure(s)\n", failures);
    return failures != 0;

@@ -352,6 +352,10 @@ static void Reset(void)
          WSwan_writeport(u0,startio[u0]);
    }
 
+   /* The value above is not the last bank of these */
+   if(rom_size > 0x1000000)
+      WSwan_writeport(0xC0, 0x3F);
+
    v30mz_set_reg(NEC_SS,0);
    v30mz_set_reg(NEC_SP,0x2000);
 }
@@ -772,11 +776,8 @@ static bool Load(const uint8_t *data, size_t size, bool persistent)
       wsCartROM = rom_buf;
    }
 
-   if(wswan_is_ww)
-      v30mz_init(WSwan_readmem20_WW, WSwan_writemem20_WW, WSwan_readport_WW, WSwan_writeport_WW);
-   else
-      v30mz_init(WSwan_readmem20, WSwan_writemem20, WSwan_readport, WSwan_writeport);
-   if(!WSwan_MemoryInit(SRAMSize, wswan_is_ww)) /* EEPROM and SRAM are set up in this func. */
+   v30mz_init(WSwan_readmem20, WSwan_writemem20, WSwan_readport, WSwan_writeport);
+   if(!WSwan_MemoryInit(SRAMSize, has_rtc, wswan_is_ww)) /* EEPROM and SRAM are set up in this func. */
       return false;
 
    WSwan_SoundInit();

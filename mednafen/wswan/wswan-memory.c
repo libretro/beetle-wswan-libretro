@@ -56,25 +56,36 @@ static uint32 SoundDMALength, SoundDMALengthSaved;
 static uint8 SoundDMAControl;
 static uint8 SoundDMATimer;
 
+/* 64KB banks of the segments 1 to 3, and the 1MB bank of the others. The high
+ * bytes only exist on the Bandai 2003. */
 static uint8 BankSelector[4];
-
+static uint8 BankHigh[4];
 
 static bool language;
 
-/* WonderWitch: 512KB flash in place of mask ROM, program/erase
- * driven through an AMD-style command state machine, plus a flash
- * write-lock register at port 0xCE. */
+/* What the Bandai 2003 has beyond the 2001, apart from the clock */
+static bool Is2003;
+static uint8 SelfFlash;        /* Port 0xCE: bit 0 puts ROM in place of SRAM */
+static uint8 GPOControl[2];    /* Ports 0xCC and 0xCD, only kept */
+
+/* WonderWitch: a 512KB MBM29DL400TC flash in place of mask ROM, which is
+ * written by way of SelfFlash. Commands take no time. */
 static bool IsWW;
-static uint8 WW_FlashLock;
 
-#define WW_FWSM_READ 0
-#define WW_FWSM_FPS0 1
-#define WW_FWSM_FPS1 2
-#define WW_FWSM_FP0  3
-#define WW_FWSM_FP1  4
-#define WW_FWSM_FPR0 5
+enum
+{
+   FLASH_READ = 0,
+   FLASH_UNLOCK1,       /* The first two bytes of a command */
+   FLASH_UNLOCK2,
+   FLASH_FAST,          /* Programs without unlocking */
+   FLASH_FAST_PROGRAM,  /* The next byte is to be programmed */
+   FLASH_OLD_FAST_EXIT, /* Only in older states */
+   FLASH_PROGRAM
+};
 
-static uint8 WW_FWSM;
+static uint8 FlashState;
+static bool FlashErase;        /* An erase command follows */
+static bool FlashID;           /* Reads return the type of the chip */
 
 /* For WonderWitch, cart SRAM and the flash array live in one
  * contiguous allocation (SRAM first, then the 512KB flash) so the
@@ -94,7 +105,96 @@ uint8 *WSwan_GetWWSaveBlock(uint32 *size)
 
 extern MDFN_HIDDEN uint16 WSButtonStatus;
 
-static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
+static void UpdateReadMap(void);
+
+/* In the ROM image. Segment 1 is only ROM with SelfFlash. */
+static INLINE uint32 ROMAddress(uint32 A)
+{
+   unsigned segment = (A >> 16) & 0xF;
+   uint32 bank      = (segment < 4)
+      ? (BankSelector[segment] | ((uint32)BankHigh[segment] << 8))
+      : (((uint32)BankSelector[0] << 4) | segment);
+
+   return ((bank & ((rom_size >> 16) - 1)) << 16) | (A & 0xFFFF);
+}
+
+static void EraseFlashSector(uint32 A)
+{
+   /* The last 128KB are divided up */
+   static const uint32 start[] = { 0x60000, 0x64000, 0x6C000, 0x6E000, 0x70000, 0x72000, 0x74000, 0x7C000, 0x80000 };
+   unsigned i;
+
+   if(A < start[0])
+   {
+      memset(WW_Flash + (A & ~(uint32)0xFFFF), 0xFF, 0x10000);
+      return;
+   }
+
+   for(i = 0; A >= start[i + 1]; i++);
+   memset(WW_Flash + start[i], 0xFF, start[i + 1] - start[i]);
+}
+
+static void WriteFlash(uint32 A, uint8 V)
+{
+   switch(FlashState)
+   {
+      default:
+         if(V == 0xF0)
+            FlashID = false;
+         else if(V == 0xAA && (A & 0xFFF) == 0xAAA)
+            FlashState = FLASH_UNLOCK1;
+         break;
+
+      case FLASH_UNLOCK1:
+         if(V == 0x55 && (A & 0xFFF) == 0x555)
+            FlashState = FLASH_UNLOCK2;
+         else
+         {
+            FlashState = FLASH_READ;
+            FlashErase = false;
+         }
+         break;
+
+      case FLASH_UNLOCK2:
+         FlashState = FLASH_READ;
+         if(FlashErase)
+         {
+            FlashErase = false;
+            if(V == 0x10)
+               memset(WW_Flash, 0xFF, 524288);
+            else if(V == 0x30)
+               EraseFlashSector(A);
+            break;
+         }
+         switch(V)
+         {
+            case 0x20: FlashState = FLASH_FAST; break;
+            case 0x80: FlashErase = true; break;
+            case 0x90: FlashID = true; break;
+            case 0xA0: FlashState = FLASH_PROGRAM; break;
+            case 0xF0: FlashID = false; break;
+         }
+         break;
+
+      case FLASH_FAST:
+         if(V == 0xA0)
+            FlashState = FLASH_FAST_PROGRAM;
+         else if(V == 0x90)
+            FlashState = FLASH_READ;
+         break;
+
+      case FLASH_FAST_PROGRAM:
+      case FLASH_PROGRAM:
+         /* Only erasing sets bits */
+         WW_Flash[A] &= V;
+         FlashState   = (FlashState == FLASH_PROGRAM) ? FLASH_READ : FLASH_FAST;
+         break;
+   }
+
+   UpdateReadMap();
+}
+
+void WSwan_writemem20(uint32 A, uint8 V)
 {
    uint32 offset = A & 0xffff;
    uint32   bank = (A>>16) & 0xF;
@@ -111,88 +211,37 @@ static INLINE void WriteMemCore(uint32 A, uint8 V, bool ww)
       else if(offset >= 0xFE00)
          WSwan_GfxWSCPaletteRAMWrite(offset);
    }
-   else if(bank == 1) /* SRAM or WonderWitch flash window */
+   else if(bank == 1)
    {
-      if(ww && (BankSelector[1] & 0x08))
+      if(SelfFlash & 0x01)
       {
-         if(WW_FlashLock != 0x00)
-         {
-            uint32 rom_addr = offset | (BankSelector[1] << 16);
-
-            switch(WW_FWSM)
-            {
-               case WW_FWSM_READ:
-                  if((rom_addr & 0xFFF) == 0xAAA && V == 0xAA)
-                     WW_FWSM = WW_FWSM_FPS0;
-                  break;
-
-               case WW_FWSM_FPS0:
-                  if((rom_addr & 0xFFF) == 0x555 && V == 0x55)
-                     WW_FWSM = WW_FWSM_FPS1;
-                  else
-                     WW_FWSM = WW_FWSM_READ;
-                  break;
-
-               case WW_FWSM_FPS1:
-                  if((rom_addr & 0xFFF) == 0xAAA && V == 0x20)
-                     WW_FWSM = WW_FWSM_FP0;
-                  else
-                     WW_FWSM = WW_FWSM_READ;
-                  break;
-
-               case WW_FWSM_FP0:
-                  if((rom_addr & 0xFFF) == 0xBA && V == 0x90)
-                     WW_FWSM = WW_FWSM_FPR0;
-                  else if(V == 0xA0)
-                     WW_FWSM = WW_FWSM_FP1;
-                  break;
-
-               case WW_FWSM_FP1:
-                  WW_Flash[rom_addr & 524287] = V;
-                  WW_FWSM = WW_FWSM_FP0;
-                  break;
-
-               case WW_FWSM_FPR0:
-                  if(V == 0xF0)
-                     WW_FWSM = WW_FWSM_READ;
-                  break;
-            }
-         }
+         if(IsWW)
+            WriteFlash(ROMAddress(A), V);
       }
       else if(sram_size)
          wsSRAM[(offset | (BankSelector[1] << 16)) & (sram_size - 1)] = V;
    }
 }
 
-void WSwan_writemem20(uint32 A, uint8 V)
-{
-   WriteMemCore(A, V, false);
-}
-
-void WSwan_writemem20_WW(uint32 A, uint8 V)
-{
-   WriteMemCore(A, V, true);
-}
-
 /* Lends the CPU the banks that read as plain memory. SRAM is only one of
- * them if it fills the bank, and never on WonderWitch, whose flash shares
- * the window. */
+ * them if it fills the bank. */
 static void UpdateReadMap(void)
 {
-   unsigned i;
-   uint32 bank_mask = (rom_size >> 16) - 1;
+   uint32 i;
 
    v30mz_read_map[0] = wsRAM;
-   v30mz_read_map[1] = (!IsWW && sram_size >= 65536)
-      ? &wsSRAM[(BankSelector[1] << 16) & (sram_size - 1)] : NULL;
-   v30mz_read_map[2] = &wsCartROM[(BankSelector[2] & bank_mask) << 16];
-   v30mz_read_map[3] = &wsCartROM[(BankSelector[3] & bank_mask) << 16];
+   if(SelfFlash & 0x01)
+      v30mz_read_map[1] = (FlashID || FlashState == FLASH_FAST || FlashState == FLASH_FAST_PROGRAM)
+         ? NULL : &wsCartROM[ROMAddress(0x10000)];
+   else
+      v30mz_read_map[1] = (sram_size >= 65536)
+         ? &wsSRAM[((uint32)BankSelector[1] << 16) & (sram_size - 1)] : NULL;
 
-   for(i = 4; i < 16; i++)
-      v30mz_read_map[i] = &wsCartROM[((((BankSelector[0] & 0xF) << 4) | i) & bank_mask) << 16];
+   for(i = 2; i < 16; i++)
+      v30mz_read_map[i] = FlashID ? NULL : &wsCartROM[ROMAddress(i << 16)];
 }
 
-/* Lends the CPU the RAM that WriteMemCore() only stores to: all but the sound
+/* Lends the CPU the RAM that WSwan_writemem20() only stores to: all but the sound
  * samples, the tiles and the palettes */
 void WSwan_UpdateWriteMap(void)
 {
@@ -203,51 +252,34 @@ void WSwan_UpdateWriteMap(void)
    v30mz_ram_plain[SampleRAMPos] = false;
 }
 
-static INLINE uint8 ReadMemCore(uint32 A, bool ww)
-{
-   uint8 bank_num;
-   uint32 offset = A & 0xFFFF;
-   uint32 bank   = (A >> 16) & 0xF;
-
-   switch(bank)
-   {
-      case 0: 
-         return wsRAM[offset];
-      case 1:
-         if(ww && (BankSelector[1] & 0x08))
-         {
-            uint32 rom_addr = offset | (BankSelector[1] << 16);
-            uint8 ret = wsCartROM[rom_addr & 524287];
-
-            if(WW_FWSM != WW_FWSM_READ)
-               ret &= 0x80;
-
-            return ret;
-         }
-         else if(sram_size)
-            return wsSRAM[(offset | (BankSelector[1] << 16)) & (sram_size - 1)];
-         return(0);
-      case 2:
-      case 3:
-         return wsCartROM[offset+((BankSelector[bank]&((rom_size>>16)-1))<<16)];
-      default: 
-         break;
-   }
-
-   bank_num = ((BankSelector[0] & 0xF) << 4) | (bank & 0xf);
-   bank_num &= (rom_size >> 16) - 1;
-
-   return(wsCartROM[(bank_num << 16) | offset]);
-}
-
 uint8 WSwan_readmem20(uint32 A)
 {
-   return ReadMemCore(A, false);
-}
+   uint32 bank = (A >> 16) & 0xF;
 
-uint8 WSwan_readmem20_WW(uint32 A)
-{
-   return ReadMemCore(A, true);
+   if(!bank)
+      return wsRAM[A & 0xFFFF];
+
+   if(bank == 1 && !(SelfFlash & 0x01))
+      return sram_size
+         ? wsSRAM[((A & 0xFFFF) | (BankSelector[1] << 16)) & (sram_size - 1)] : 0;
+
+   A = ROMAddress(A);
+
+   if(FlashID)
+   {
+      /* Of the manufacturer and the chip, in the first two words */
+      static const uint8 id[4] = { 0x04, 0x00, 0x0C, 0x22 };
+      /* The bus of segment 1 has eight bits */
+      if((A & 0x1FFF) >= 4 || (bank == 1 && (A & 1)))
+         return 0;
+      return id[A & 3];
+   }
+
+   /* The status of the last byte that was programmed: it is finished */
+   if(bank == 1 && (FlashState == FLASH_FAST || FlashState == FLASH_FAST_PROGRAM))
+      return (wsCartROM[A] & 0x80) | 0x04;
+
+   return wsCartROM[A];
 }
 
 /* Cycles left. The clock wraps around, so an end that is far off has passed. */
@@ -381,7 +413,7 @@ void WSwan_CheckSoundDMA(void)
    WSwan_HyperVoiceTick();
 }
 
-static INLINE uint8 ReadPortCore(uint32 number, bool ww)
+uint8 WSwan_readport(uint32 number)
 {
    number &= 0xFF;
 
@@ -418,7 +450,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
       case 0xB4:
       case 0xB6: return(WSwan_InterruptRead(number));
 
-      case 0xC0: return(BankSelector[0] | 0x20);
+      case 0xC0: return(BankSelector[0]);
       case 0xC1: return(BankSelector[1]);
       case 0xC2: return(BankSelector[2]);
       case 0xC3: return(BankSelector[3]);
@@ -437,8 +469,19 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
       case 0xB7: return(NMIControl);
    }
 
-   if(ww && number == 0xCE)
-      return(WW_FlashLock);
+   if(Is2003) switch(number)
+   {
+      case 0xCC:
+      case 0xCD: return(GPOControl[number - 0xCC]);
+      case 0xCE: return(SelfFlash);
+      case 0xCF: return(BankSelector[0]);
+      case 0xD0:
+      case 0xD2:
+      case 0xD4: return(BankSelector[1 + ((number - 0xD0) >> 1)]);
+      case 0xD1:
+      case 0xD3:
+      case 0xD5: return(BankHigh[1 + ((number - 0xD0) >> 1)]);
+   }
 
    if(number >= 0xC8)
       return(0xD0 | language);
@@ -446,17 +489,7 @@ static INLINE uint8 ReadPortCore(uint32 number, bool ww)
    return(0);
 }
 
-uint8 WSwan_readport(uint32 number)
-{
-   return ReadPortCore(number, false);
-}
-
-uint8 WSwan_readport_WW(uint32 number)
-{
-   return ReadPortCore(number, true);
-}
-
-static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
+void WSwan_writeport(uint32 IOPort, uint8 V)
 {
    IOPort &= 0xFF;
 
@@ -510,24 +543,26 @@ static INLINE void WritePortCore(uint32 IOPort, uint8 V, bool ww)
       case 0xb5: ButtonWhich = (V >> 4) & 0x7; break;
       case 0xB7: NMIControl = V & 0x10; break;
 
-      case 0xC0: BankSelector[0] = V & 0xF; UpdateReadMap(); break;
+      case 0xC0: BankSelector[0] = V & 0x3F; UpdateReadMap(); break;
       case 0xC1: BankSelector[1] = V; UpdateReadMap(); break;
       case 0xC2: BankSelector[2] = V; UpdateReadMap(); break;
       case 0xC3: BankSelector[3] = V; UpdateReadMap(); break;
    }
 
-   if(ww && IOPort == 0xCE)
-      WW_FlashLock = V;
-}
-
-void WSwan_writeport(uint32 IOPort, uint8 V)
-{
-   WritePortCore(IOPort, V, false);
-}
-
-void WSwan_writeport_WW(uint32 IOPort, uint8 V)
-{
-   WritePortCore(IOPort, V, true);
+   if(Is2003 && IOPort >= 0xCC && IOPort <= 0xD5)
+   {
+      if(IOPort <= 0xCD)
+         GPOControl[IOPort - 0xCC] = V & 0x0F;
+      else if(IOPort == 0xCE)
+         SelfFlash = V & 0x01;
+      else if(IOPort == 0xCF)
+         BankSelector[0] = V & 0x3F;
+      else if(IOPort & 1)
+         BankHigh[1 + ((IOPort - 0xD0) >> 1)] = V & 0x03;
+      else
+         BankSelector[1 + ((IOPort - 0xD0) >> 1)] = V;
+      UpdateReadMap();
+   }
 }
 
 void WSwan_MemoryKill(void)
@@ -545,9 +580,10 @@ void WSwan_MemoryKill(void)
    wsCartROM        = NULL;
 }
 
-bool WSwan_MemoryInit(uint32 ssize, bool IsWW_arg)
+bool WSwan_MemoryInit(uint32 ssize, bool Is2003_arg, bool IsWW_arg)
 {
    language  = setting_wswan_language != 0;
+   Is2003    = Is2003_arg;
    IsWW      = IsWW_arg;
    sram_size = ssize;
 
@@ -599,10 +635,14 @@ void WSwan_MemoryReset(void)
    wsRAM[0x75B3] = 0x31;
 
    memset(BankSelector, 0, sizeof(BankSelector));
+   memset(BankHigh, 0x03, sizeof(BankHigh));
+   memset(GPOControl, 0, sizeof(GPOControl));
+   SelfFlash  = 0;
+   FlashState = FLASH_READ;
+   FlashErase = false;
+   FlashID    = false;
    UpdateReadMap();
 
-   WW_FlashLock = 0;
-   WW_FWSM = 0;
    ButtonWhich = 0;
    ButtonReadLatch = 0;
    CartControl = 0x04;
@@ -644,8 +684,12 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
 
       SFARRAY(BankSelector, 4),
 
-      SFVAR(WW_FlashLock),
-      SFVAR(WW_FWSM),
+      SFARRAY(BankHigh, 4),
+      SFARRAY(GPOControl, 2),
+      SFVARN(SelfFlash, "WW_FlashLock"),
+      SFVARN(FlashState, "WW_FWSM"),
+      SFVARN_BOOL(FlashErase, "FlashErase"),
+      SFVARN_BOOL(FlashID, "FlashID"),
       /* WonderWitch flash is mutable cart storage; serializing it
        * keeps savestates (and runahead/netplay resimulation)
        * self-contained. NULL/0 for normal carts. */
@@ -667,14 +711,17 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only)
        * a corrupt savestate would never reach zero and hang the
        * core. The port write handlers already enforce these masks;
        * apply the same invariants here. (Upstream 0.9.39.2.) */
-      UpdateReadMap();
-
       ButtonWhich &= 0x7;
       CartControl &= 0x0C;
       NMIControl  &= 0x10;
 
-      if(WW_FWSM > WW_FWSM_FPR0)
-         WW_FWSM = WW_FWSM_READ;
+      /* Without the registers these need to be off */
+      SelfFlash  &= Is2003 ? 0x01 : 0x00;
+      FlashID     = FlashID && IsWW;
+      FlashErase  = FlashErase && IsWW;
+      if(!IsWW || FlashState > FLASH_PROGRAM || FlashState == FLASH_OLD_FAST_EXIT)
+         FlashState = FLASH_READ;
+      UpdateReadMap();
 
       DMADest              &= 0xFFFE;
       DMALength            &= 0xFFFE;
