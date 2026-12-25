@@ -204,7 +204,7 @@ typedef enum
 	{										\
 		I.pc = (uint16)(I.pc+tmp);			\
 		CLK(3);	\
-		return;								\
+		break;								\
 	}
 
 #define ADJ4(param1,param2)					\
@@ -327,7 +327,7 @@ static uint8 (*cpu_readmem20)(uint32) = NULL;
 const uint8 *v30mz_read_map[16];
 
 /* Opcode fetches use this directly; everything else goes through
- * PhysRead8() to keep DoOP() compact. */
+ * PhysRead8() to keep RunOpcodes() compact. */
 static INLINE uint8 PhysFetch8(uint32 addr)
 {
    const uint8 *bank = v30mz_read_map[(addr >> 16) & 0xF];
@@ -763,8 +763,6 @@ static INLINE void i_real_scasw(void)
    CLK(4); 
 }
 
-static void DoOP(uint8 opcode);
-
 /* Consecutive prefixes decoded before the CPU loop gets control back.
  * Bounds the work done when the program counter runs into memory that
  * holds nothing but prefix bytes. */
@@ -836,9 +834,9 @@ static bool DoRepString(uint8 opcode, int rep_zf)
    return true;
 }
 
-/* Decodes a run of prefixes iteratively, then executes the instruction
- * they apply to. */
-static void DoPrefixed(uint8 opcode)
+/* Decodes a run of prefixes iteratively. Returns the opcode they apply to,
+ * or -1 if there is nothing left to execute. */
+static int DecodePrefixes(uint8 opcode)
 {
    unsigned run;
 
@@ -855,7 +853,7 @@ static void DoPrefixed(uint8 opcode)
             CLK(2);
          }
          if(DoRepString(opcode, rep_zf))
-            break;
+            return -1;
       }
       else
       {
@@ -865,27 +863,39 @@ static void DoPrefixed(uint8 opcode)
       }
 
       if(!IsPrefix(opcode))
-      {
-         DoOP(opcode);
-         break;
-      }
+         return opcode;
 
       if(run == PREFIX_RUN_MAX)
       {
          I.pc--;
          CLK(PREFIX_RUN_MAX);
-         break;
+         return -1;
       }
    }
-
-   seg_prefix = false;
 }
 
-static void DoOP(uint8 opcode)
+/* Runs instructions until the cycles are used up. They are all executed in
+ * this one function, which spares a call and its register saves for each. */
+static void RunOpcodes(void)
 {
+   int32 before;
+   int prefixed;
+   uint8 opcode;
+
+next:
+   before = v30mz_ICount;
+   if(before <= 0)
+      return;
+
+   if(WSwan_InterruptPending)
+      WSwan_InterruptCheck();
+
+   opcode = FETCHOP;
+
 #define OP(num, func_name) case num: 
 #define OP_EPILOGUE break
 
+dispatch:
    switch(opcode)
    {
       default:
@@ -1386,7 +1396,13 @@ static void DoOP(uint8 opcode)
       case 0xf0:
       case 0xf2:
       case 0xf3:
-         DoPrefixed(opcode); OP_EPILOGUE;
+         prefixed = DecodePrefixes(opcode);
+         if(prefixed >= 0)
+         {
+            opcode = (uint8)prefixed;
+            goto dispatch;
+         }
+         OP_EPILOGUE;
 
          OP( 0xf4, i_hlt ) { InHLT = true; CheckInHLT(); } OP_EPILOGUE;
 
@@ -1446,7 +1462,15 @@ static void DoOP(uint8 opcode)
          } OP_EPILOGUE;
    } /* End switch statement */
 
+   seg_prefix = false;
 
+   /* Guarantee forward progress: a run of opcodes that consume no
+    * cycles (e.g. the undefined FF /7 form after a corrupted stack)
+    * would otherwise keep this loop spinning forever. */
+   if(v30mz_ICount >= before)
+      CLK(1);
+
+   goto next;
 } /* End func */
 
 
@@ -1528,22 +1552,7 @@ void v30mz_execute(int cycles)
       }
    }
 
-   while(v30mz_ICount > 0) 
-   {
-      int32 before = v30mz_ICount;
-
-      if(WSwan_InterruptPending)
-         WSwan_InterruptCheck();
-
-      DoOP(FETCHOP);
-
-      /* Guarantee forward progress: a run of opcodes that consume no
-       * cycles (e.g. the undefined FF /7 form after a corrupted stack)
-       * would otherwise keep this loop spinning forever. */
-      if(v30mz_ICount >= before)
-         CLK(1);
-   }
-
+   RunOpcodes();
 }
 
 int v30mz_StateAction(StateMem *sm, int load, int data_only)
