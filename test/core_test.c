@@ -1112,6 +1112,48 @@ static void test_linked_video(void)
    opt_rotate = "landscape";
 }
 
+/* Sets the clock to a second before a leap day, with an alarm at midnight */
+static void test_rtc(void)
+{
+   static const unsigned char before[7] = { 0x24, 0x02, 0x28, 0x03, 0x23, 0x59, 0x59 };
+   static const unsigned char after[7]  = { 0x24, 0x02, 0x29, 0x04, 0x00, 0x00, 0x00 };
+   const unsigned char *ram;
+   unsigned i, loop;
+   unsigned pos = begin_program();
+
+   pos = emit_store(pos, 0xCA, 0x1010);
+   pos = emit_out(pos, 0xCA, 0x13);
+   pos = emit_store(pos, 0xCB, 0x1011);
+   pos = emit_out(pos, 0xCB, 0x60);         /* 24 hours, alarm on */
+   pos = emit_out(pos, 0xCA, 0x12);
+   pos = emit_out(pos, 0xCB, 0x00);
+   pos = emit_out(pos, 0xCA, 0x18);
+   pos = emit_out(pos, 0xCB, 0x00);
+   pos = emit_out(pos, 0xB2, 0x04);
+   pos = emit_out(pos, 0xCB, before[0]);
+   pos = emit_out(pos, 0xCA, 0x14);
+   for (i = 1; i < 7; i++)
+      pos = emit_out(pos, 0xCB, before[i]);
+   pos  = emit_store(pos, 0xB4, 0x1012);
+   loop = pos;
+   pos  = emit_out(pos, 0xCA, 0x15);
+   for (i = 0; i < 7; i++)
+      pos = emit_store(pos, 0xCB, 0x1000 + i);
+   pos  = emit_store(pos, 0xCA, 0x1007);
+   pos  = emit_store(pos, 0xB4, 0x1013);
+   pos  = emit(pos, "\xE9", 1);
+   loop = loop - (pos + 2);
+   rom[pos++] = (unsigned char)loop;
+   rom[pos++] = (unsigned char)(loop >> 8);
+
+   ram = run_program(pos, 90);
+   check(!memcmp(ram + 0x1000, after, 7), "the clock knows leap days");
+   check(ram[0x1007] == 0x05, "the clock has no more than seven bytes of time");
+   check(ram[0x1011] == 0x40, "the clock counts 24 hours and has power");
+   check(!ram[0x1012] && ram[0x1013] == 0x04, "the alarm raises its interrupt");
+   stop();
+}
+
 static void test_ports(void)
 {
    const unsigned char *ram;
@@ -1167,6 +1209,7 @@ int main(void)
    test_cheats();
    test_interrupts();
    test_ports();
+   test_rtc();
    test_sweep();
    test_input_lag();
    test_linked_video();

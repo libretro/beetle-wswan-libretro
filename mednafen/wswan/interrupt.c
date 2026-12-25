@@ -8,8 +8,9 @@ static uint8 IStatus;
 static uint8 IEnable;
 static uint8 IVectorBase;
 
-/* Level-triggered interrupt lines: both of the serial port's. */
-static const uint8 LevelTriggeredMask = (1U << WSINT_SERIAL_SEND) | (1U << WSINT_SERIAL_RECV);
+/* Level-triggered interrupt lines: both of the serial port's, and the
+ * cartridge's. */
+static const uint8 LevelTriggeredMask = (1U << WSINT_SERIAL_SEND) | (1U << WSINT_SERIAL_RECV) | (1U << WSINT_RTC_ALARM);
 static uint8 IAsserted;
 
 bool WSwan_InterruptPending;
