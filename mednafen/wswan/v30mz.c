@@ -322,6 +322,7 @@ static void PhysWrite16(uint32 addr, uint16 val)
 /***************************************************************************/
 
 uint32 v30mz_budget_end;
+uint32 v30mz_epoch;
 int32 v30mz_ICount;
 
 static v30mz_regs_t I;

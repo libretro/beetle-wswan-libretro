@@ -250,6 +250,13 @@ uint8 WSwan_readmem20_WW(uint32 A)
    return ReadMemCore(A, true);
 }
 
+/* Cycles left. The clock wraps around, so an end that is far off has passed. */
+uint32 WSwan_SerialLeft(uint32 end)
+{
+   uint32 left = end - v30mz_clock;
+   return (left <= 64 * SERIAL_BIT) ? left : 0;
+}
+
 /* The keys of the groups that are selected */
 static uint8 ReadKeys(void)
 {

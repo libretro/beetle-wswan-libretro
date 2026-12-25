@@ -23,6 +23,7 @@
 #include "wswan.h"
 #include "eeprom.h"
 #include "wswan-memory.h"
+#include "v30mz.h"
 #include "../state_inline.h"
 
 uint8_t wsEEPROM[2048];
@@ -128,6 +129,7 @@ typedef struct
    uint8_t done;       /* A word was read */
    uint8_t unlocked;   /* Accepts writes */
    uint8_t protect;    /* The console's owner data is not to be written */
+   uint32_t end;       /* When the command has been sent, and any data */
 } eeprom_t;
 
 static eeprom_t iEEP, EEP;
@@ -173,6 +175,7 @@ static void Control(eeprom_t *eep, uint8_t *mem, uint32_t words, uint8_t V)
    uint32_t address = eep->command & ((1U << bits) - 1);
    unsigned opcode  = 0;
    unsigned special = address >> (bits - 2);
+   unsigned length  = 0; /* In bits */
 
    if(!words)
    {
@@ -188,8 +191,10 @@ static void Control(eeprom_t *eep, uint8_t *mem, uint32_t words, uint8_t V)
       case CONTROL_READ:
          eep->output = (opcode == 6) ? LoadWord(mem, address & (words - 1)) : 0xFFFF;
          eep->done   = 1;
+         length      = 3 + bits + 1 + 16;
          break;
       case CONTROL_WRITE:
+         length = 3 + bits + 16;
          if(!eep->unlocked)
             break;
          if(opcode == 5)
@@ -198,6 +203,7 @@ static void Control(eeprom_t *eep, uint8_t *mem, uint32_t words, uint8_t V)
             StoreAll(eep, mem, words, eep->input);
          break;
       case CONTROL_SHORT:
+         length    = 3 + bits;
          eep->done = 0;
          if(opcode == 4 && (special == 0 || special == 3))
             eep->unlocked = special == 3;
@@ -211,6 +217,8 @@ static void Control(eeprom_t *eep, uint8_t *mem, uint32_t words, uint8_t V)
             eep->protect = 1;
          break;
    }
+
+   eep->end = v30mz_clock + length * SERIAL_BIT;
 }
 
 /* The registers are the same for both, port is relative to the first */
@@ -222,7 +230,11 @@ static uint8_t EEPRead(const eeprom_t *eep, unsigned port)
       case 1: return eep->output >> 8;
       case 2: return eep->command & 0xFF;
       case 3: return eep->command >> 8;
-      case 4: return (eep->protect << 7) | 0x02 | eep->done;
+      case 4:
+         if(WSwan_SerialLeft(eep->end))
+            /* The controller of cartridges forgets to clear bit 0 */
+            return (eep->protect << 7) | ((eep == &EEP) ? eep->done : 0);
+         return (eep->protect << 7) | 0x02 | eep->done;
    }
    return 0;
 }
@@ -300,11 +312,13 @@ void WSwan_EEPROMInit(const char *Name, const uint16_t BYear, const uint8_t BMon
 int WSwan_EEPROMStateAction(StateMem *sm, int load, int data_only)
 {
    uint8_t registers = 1; /* Unless the state is older than they are */
+   uint32 left[2];        /* Of transfers under way */
    SFORMAT StateRegs[] =
    {
       SFVARN(iEEP.command, "iEEPROM_Address"),
       SFVARN(EEP.command,  "EEPROM_Address"),
       SFVARN(registers, "Registers"),
+      SFARRAY32N(left, 2, "SerialLeft"),
       SFVARN(iEEP.input, "iEEP.input"),
       SFVARN(iEEP.output, "iEEP.output"),
       SFVARN(iEEP.done, "iEEP.done"),
@@ -321,7 +335,15 @@ int WSwan_EEPROMStateAction(StateMem *sm, int load, int data_only)
    };
 
    if(load)
+   {
       registers = 0;
+      left[0]   = left[1] = 0;
+   }
+   else
+   {
+      left[0] = WSwan_SerialLeft(iEEP.end);
+      left[1] = WSwan_SerialLeft(EEP.end);
+   }
 
    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "EEPR", false))
       return 0;
@@ -337,6 +359,8 @@ int WSwan_EEPROMStateAction(StateMem *sm, int load, int data_only)
          iEEP.unlocked = EEP.unlocked = 1;
          iEEP.protect  = 0;
       }
+      iEEP.end      = v30mz_clock + left[0];
+      EEP.end       = v30mz_clock + left[1];
       iEEP.done    &= 1;
       iEEP.protect &= 1;
       EEP.done     &= 1;

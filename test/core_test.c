@@ -404,6 +404,9 @@ static void make_eeprom_rom(int save_type)
    pos = emit_out_word(pos, 0xC6, 0x1FFF);
    pos = emit_out(pos, 0xC8, 0x40);
    pos = emit_eeprom_read(pos, 0x1BFF, 0x1004);
+   pos = emit(pos, "\xE4\xC8\xA2\x06\x10", 5);            /* [1006] = in C8 */
+   pos = emit(pos, "\xE4\xC8\xA8\x02\x74\xFA", 6);        /* until it is ready */
+   pos = emit(pos, "\xE4\xC8\xA2\x07\x10", 5);            /* [1007] = in C8 */
    emit(pos, "\xEB\xFE", 2);
    rom[ROM_SIZE - 5] = (unsigned char)save_type;
 }
@@ -696,6 +699,7 @@ static void test_eeprom(void)
    check(ram[0x1000] == 0 && ram[0x1001] == 0, "EEPROM is locked at first");
    check(ram[0x1002] == 0x5A && ram[0x1003] == 0xA5, "EEPROM addresses wrap");
    check(ram[0x1004] == 0xFF && ram[0x1005] == 0xFF, "EEPROM can be erased");
+   check(ram[0x1006] == 0x01 && ram[0x1007] == 0x03, "EEPROM takes time to answer");
    stop();
 }
 
@@ -1139,6 +1143,8 @@ static void test_rtc(void)
    pos  = emit_out(pos, 0xCA, 0x15);
    for (i = 0; i < 7; i++)
       pos = emit_store(pos, 0xCB, 0x1000 + i);
+   pos  = emit_store(pos, 0xCA, 0x1008);
+   pos  = emit(pos, "\xE4\xCA\xA8\x10\x75\xFA", 6); /* until it is not busy */
    pos  = emit_store(pos, 0xCA, 0x1007);
    pos  = emit_store(pos, 0xB4, 0x1013);
    pos  = emit(pos, "\xE9", 1);
@@ -1148,6 +1154,7 @@ static void test_rtc(void)
 
    ram = run_program(pos, 90);
    check(!memcmp(ram + 0x1000, after, 7), "the clock knows leap days");
+   check(ram[0x1008] == 0x15, "the clock takes time to transfer a byte");
    check(ram[0x1007] == 0x05, "the clock has no more than seven bytes of time");
    check(ram[0x1011] == 0x40, "the clock counts 24 hours and has power");
    check(!ram[0x1012] && ram[0x1013] == 0x04, "the alarm raises its interrupt");

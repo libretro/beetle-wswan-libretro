@@ -41,6 +41,11 @@ int WSwan_MemoryStateAction(StateMem *sm, int load, int data_only);
 
 void WSwan_CheckSoundDMA(void);
 
+/* Chips on the serial bus of the cartridge take 8 cycles for each bit. A
+ * transfer is under way until v30mz_clock reaches end. */
+#define SERIAL_BIT 8
+uint32 WSwan_SerialLeft(uint32 end);
+
 /* Once a frame, raises the interrupt for keys that were pressed */
 void WSwan_PollKeys(void);
 

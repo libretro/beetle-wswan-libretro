@@ -31,6 +31,8 @@
 
 #include "wswan.h"
 #include "interrupt.h"
+#include "wswan-memory.h"
+#include "v30mz.h"
 
 #include "../state.h"
 #include "../state_inline.h"
@@ -41,7 +43,8 @@ static uint32 ClockCycleCounter;
 static uint8 Command;     /* Bit 0 set to read, bits 1-3 select the register */
 static uint8 CommandIndex;
 static bool Active;       /* There is more to transfer */
-static bool Ready;        /* So is Data */
+static bool Ready;        /* So is Data, once the transfer is over */
+static uint32 TransferEnd;
 static uint8 Data;
 static uint8 Status;
 static uint8 Alarm[2];    /* Hour and minute, or the bits of a frequency */
@@ -187,6 +190,12 @@ static uint8 *NextRegister(void)
    return reg;
 }
 
+/* A command, or a byte of data */
+static void StartTransfer(unsigned bytes)
+{
+   TransferEnd = v30mz_clock + bytes * 8 * SERIAL_BIT;
+}
+
 static void Fetch(void)
 {
    const uint8 *reg = NextRegister();
@@ -221,6 +230,8 @@ void WSwan_RTCWrite(uint32 A, uint8 V)
       if(!Active)
          return;
 
+      StartTransfer((Command & 0x0E) ? 2 : 1);
+
       if(!(Command & 0x0E))
       {
          ResetRegisters();
@@ -238,7 +249,10 @@ void WSwan_RTCWrite(uint32 A, uint8 V)
       if(!Active)
          Ready = false;
       else if(!(Command & 0x01))
+      {
+         StartTransfer(1);
          Store();
+      }
    }
 }
 
@@ -247,13 +261,20 @@ uint8 WSwan_RTCRead(uint32 A)
    uint8 ret;
 
    if(A == 0xCA)
+   {
+      if(WSwan_SerialLeft(TransferEnd))
+         return Command | 0x10;
       return Command | (Active ? 0x10 : 0x00) | (Ready ? 0x80 : 0x00);
+   }
 
    ret = Data;
    if(!Active)
       Ready = false;
    else if(Command & 0x01)
+   {
+      StartTransfer(1);
       Fetch();
+   }
 
    return ret;
 }
@@ -341,10 +362,12 @@ void WSwan_RTCReset(void)
    Ready         = false;
    Data          = 0xFF;
    AlarmAsserted = false;
+   TransferEnd   = v30mz_clock;
 }
 
 int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
 {
+   uint32 left = load ? 0 : WSwan_SerialLeft(TransferEnd);
    SFORMAT StateRegs[] =
    {
       SFVARN(RTC.sec, "RTC.sec"),
@@ -361,6 +384,7 @@ int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
       SFVARN(CommandIndex, "CommandIndex"),
       SFVARN_BOOL(Active, "Active"),
       SFVARN_BOOL(Ready, "Ready"),
+      SFVARN(left, "SerialLeft"),
       SFVARN(Data, "Data"),
       SFVARN(Status, "Status"),
       SFARRAYN(Alarm, sizeof(Alarm), "Alarm"),
@@ -385,7 +409,10 @@ int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
       return 0;
 
    if(load)
-      Command &= 0x0F;
+   {
+      Command    &= 0x0F;
+      TransferEnd = v30mz_clock + left;
+   }
 
    return 1;
 }

@@ -43,7 +43,12 @@ extern MDFN_HIDDEN uint32 v30mz_budget_end;
  * system does not get ahead of the cycles handed out during one. */
 #define v30mz_stalled     (v30mz_ICount < -256)
 #define v30mz_system_time (v30mz_stalled ? v30mz_budget_end : v30mz_timestamp)
-#define v30mz_rewind()    (v30mz_budget_end = v30mz_stalled ? 0 : (uint32)v30mz_ICount)
+#define v30mz_rewind()    (v30mz_epoch += v30mz_system_time, \
+      v30mz_budget_end = v30mz_stalled ? 0 : (uint32)v30mz_ICount)
+
+/* The same clock, but it is never rewound. Wraps around. */
+extern MDFN_HIDDEN uint32 v30mz_epoch;
+#define v30mz_clock (v30mz_epoch + v30mz_system_time)
 
 /* Keeps the CPU from running for a number of cycles */
 #define v30mz_stall(cycles) (v30mz_ICount -= (cycles))
