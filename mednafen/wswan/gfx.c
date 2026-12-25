@@ -46,9 +46,11 @@ static uint8 SpriteTable[2][0x80][4];
 static uint32 SpriteCountCache[2];
 static bool FrameWhichActive;
 
-/* The active sprites that touch each line, in drawing order. Built when the
- * first line that shows sprites is drawn. */
-static uint8 LineSprites[144][0x80];
+/* The active sprites on each line, of which only the first 32 are displayed.
+ * They are drawn from last to first. Built when the first line that shows
+ * sprites is drawn. */
+#define LINE_SPRITES_MAX 32
+static uint8 LineSprites[144][LINE_SPRITES_MAX];
 static uint8 LineSpriteCount[144];
 static bool LineSpritesValid;
 static uint8 DispControl;
@@ -413,24 +415,23 @@ static void DrawLayer(uint8 *out, uint32 map, uint32 xscroll, uint32 yscroll,
 static void FindLineSprites(void)
 {
    int h, y;
+   int count = SpriteCountCache[FrameWhichActive];
 
    memset(LineSpriteCount, 0, sizeof(LineSpriteCount));
 
-   for(h = SpriteCountCache[FrameWhichActive] - 1; h >= 0; h--)
+   for(h = 0; h < count; h++)
    {
       const uint8 *sprite = SpriteTable[FrameWhichActive][h];
       int ys              = sprite[2];
       int end;
-
-      if(sprite[3] >= 224 && sprite[3] < 249)
-         continue;
 
       if(ys > 150)
          ys = (int8)ys;
       end = (ys + 8 < 144) ? ys + 8 : 144;
 
       for(y = (ys > 0) ? ys : 0; y < end; y++)
-         LineSprites[y][LineSpriteCount[y]++] = h;
+         if(LineSpriteCount[y] < LINE_SPRITES_MAX)
+            LineSprites[y][LineSpriteCount[y]++] = h;
    }
 
    LineSpritesValid = true;
@@ -446,7 +447,7 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
       MakeWindow(window, SPRx0, SPRx1,
             wsLine >= SPRy0 && wsLine <= SPRy1, false);
 
-   for(i = 0; i < LineSpriteCount[wsLine]; i++)
+   for(i = LineSpriteCount[wsLine]; i-- > 0; )
    {
       const uint8 *sprite = SpriteTable[FrameWhichActive][LineSprites[wsLine][i]];
       uint32 attr         = sprite[1];
@@ -454,6 +455,10 @@ static void DrawSprites(uint8 *line, const uint8 *foreground)
       int xs              = sprite[3];
       uint32 palette      = 8 + ((attr >> 1) & 7);
       uint64 tile, mask, pixels;
+
+      /* Beside the screen */
+      if(xs >= 224 && xs < 249)
+         continue;
 
       if(ys > 150)
          ys = (int8)ys;

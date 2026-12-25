@@ -1154,6 +1154,39 @@ static void test_rtc(void)
    stop();
 }
 
+/* 33 sprites on line 8, the last one the farthest to the right */
+static void test_sprite_limit(void)
+{
+   int i, first;
+
+   for (first = 0; first < 2; first++)
+   {
+      unsigned pos = begin_program();
+
+      for (i = 0; i < 33; i++) /* 0800: tile 1, y = 8, x = 0 or 100 */
+      {
+         pos        = emit(pos, "\xC6\x06", 2);
+         rom[pos++] = (unsigned char)(i * 4);
+         pos        = emit(pos, "\x08\x01\xC7\x06", 4);
+         rom[pos++] = (unsigned char)(i * 4 + 2);
+         pos        = emit(pos, "\x08\x08", 2);
+         rom[pos++] = (unsigned char)(i < 32 ? 0 : 100);
+      }
+      pos = emit(pos, "\xBF\x10\x20\xB9\x10\x00\xB0\xFF\xF3\xAA", 10); /* tile 1 = FF */
+      pos = emit_out(pos, 0x1C, 0xF0);
+      pos = emit_out(pos, 0x1D, 0x0F);
+      pos = emit_out(pos, 0x31, 0x10);
+      pos = emit_out(pos, 0x04, 0x04);
+      pos = emit_out(pos, 0x05, first);
+      pos = emit_out(pos, 0x06, 33 - first);
+      pos = emit_out(pos, 0x00, 0x04);
+      run_program(pos, 5);
+      check((screen[8 * 224 + 100] != screen[0]) == first && screen[8 * 224] != screen[0], first
+            ? "32 sprites on a line show" : "a 33rd sprite on a line does not");
+      stop();
+   }
+}
+
 /* Reads back what is played */
 static void test_sound_output(void)
 {
@@ -1213,6 +1246,21 @@ static void test_ports(void)
    stop();
 
    pos = begin_program();
+   pos = emit_out(pos, 0x60, 0x80);
+   pos = emit_out(pos, 0x42, 0x0F);
+   pos = emit_out(pos, 0x45, 0x40);
+   pos = emit_out(pos, 0x46, 0x10);
+   pos = emit_out(pos, 0xA0, 0x0C);
+   pos = emit_out(pos, 0x48, 0x80);
+   pos = emit_store(pos, 0x46, 0x1000);
+   pos = emit_out(pos, 0xA0, 0x04);
+   pos = emit_out(pos, 0x48, 0x80);
+   pos = emit_store(pos, 0x46, 0x1001);
+   ram = run_program(pos, 5);
+   check(ram[0x1000] == 0x10 && !ram[0x1001], "DMA does not read slow ROM");
+   stop();
+
+   pos = begin_program();
    pos = emit_out(pos, 0x6A, 0x80);
    pos = emit_out(pos, 0x65, 0x40);
    run_program(pos, 5);
@@ -1240,6 +1288,7 @@ int main(void)
    test_interrupts();
    test_ports();
    test_rtc();
+   test_sprite_limit();
    test_sound_output();
    test_sweep();
    test_input_lag();

@@ -276,17 +276,22 @@ void WSwan_PollKeys(void)
    ButtonReadLatch = keys;
 }
 
+/* Only from RAM, and from ROM that is 16 bits wide and without a wait state */
+static INLINE bool DMACanRead(uint32 A)
+{
+   return A < 0x10000 || (A >= 0x20000 && (CartControl & 0x0C) == 0x04);
+}
+
 static void ws_CheckDMA(void)
 {
-   /* It does not read SRAM */
-   if((DMAControl & 0x80) && DMALength && (DMASource >> 16) != 1)
+   if((DMAControl & 0x80) && DMALength && DMACanRead(DMASource))
    {
       /* The CPU waits */
       v30mz_stall(5 + DMALength);
 
       while(DMALength)
       {
-         if((DMASource >> 16) != 1)
+         if(DMACanRead(DMASource))
          {
             WSwan_writemem20(DMADest, WSwan_readmem20(DMASource));
             WSwan_writemem20(DMADest+1, WSwan_readmem20(DMASource+1));
