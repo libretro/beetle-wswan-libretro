@@ -154,6 +154,7 @@ static long taken_at(const uint8 *code, unsigned len, unsigned flags, bool irq)
 int main(void)
 {
    static const uint8 poll_op[]     = { 0x9b };
+   static const uint8 jmp[][2]      = { { 0xeb, 0x10 }, { 0xeb, 0x11 } };
    static const uint8 es_mov[]      = { 0x26, 0xa0, 0x34, 0x12 };
    static const uint8 many_es_mov[] = { 0x2e, 0x36, 0xf0, 0x26, 0xa0, 0x34, 0x12, 0xa0, 0x34, 0x12 };
    static const uint8 rep_es[]      = { 0xf3, 0x26, 0xa4 };
@@ -183,6 +184,7 @@ int main(void)
    v30mz_init(read_mem, write_mem, read_port, write_port);
 
    check(cycles_for(poll_op, 1) == 10, "POLL takes 10 cycles");
+   check(cycles_for(jmp[0], 2) + 1 == cycles_for(jmp[1], 2), "a branch to an odd address takes a cycle more");
 
    for (i = 0; i < sizeof(undefined) / sizeof(undefined[0]); i++)
    {

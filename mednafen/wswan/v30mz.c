@@ -141,6 +141,9 @@ typedef enum
 
 #define CLK(cycles) { v30mz_ICount -= cycles; }
 
+/* Going to an odd address takes a cycle more */
+#define CLK_ODD CLK(I.pc & 1)
+
 #define CLKM(mcount, ccount) { if(ModRM >=0xc0 ) { CLK(ccount);} else {CLK(mcount);} }
 
 
@@ -221,6 +224,7 @@ typedef enum
 	{										\
 		I.pc = (uint16)(I.pc+tmp);			\
 		CLK(4);	\
+		CLK_ODD;	\
 		break;								\
 	}
 
@@ -917,6 +921,7 @@ void v30mz_int(uint32 vector, bool IgnoreIF)
       I.pc = (uint16)dest_off;
       I.sregs[PS] = (uint16)dest_seg;
       CLK(40);
+      CLK_ODD;
    }
 }
 
@@ -939,6 +944,7 @@ static void nec_interrupt(unsigned int_num)
    I.pc        = (uint16)dest_off;
    I.sregs[PS] = (uint16)dest_seg;
    CLK(30); /* And 2 for the flags */
+   CLK_ODD;
 }
 
 static bool CheckInHLT(void)
@@ -1189,10 +1195,10 @@ static void DoGroupFF(uint32 ModRM)
    switch(ModRM & 0x38) {
       case 0x00: tmp=GetRMWord(ModRM); tmp1 = tmp+1; I.OverVal = (tmp==0x7fff); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* INC */
       case 0x08: tmp=GetRMWord(ModRM); tmp1 = tmp-1; I.OverVal = (tmp==0x8000); SetAF(tmp1,tmp,1); SetSZPF_Word(tmp1); PutbackRMWord(ModRM,(uint16)tmp1); CLKM(3,1); break; /* DEC */
-      case 0x10: tmp=GetRMWord(ModRM); PUSH(I.pc);	I.pc = (uint16)tmp; CLKM(6,5); break; /* CALL */
-      case 0x18: (*GetEA[ModRM])(); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(14); break; /* CALL FAR */
-      case 0x20: I.pc = GetRMWord(ModRM); CLKM(6,4); break; /* JMP */
-      case 0x28: (*GetEA[ModRM])(); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(10); break; /* JMP FAR */
+      case 0x10: tmp=GetRMWord(ModRM); PUSH(I.pc);	I.pc = (uint16)tmp; CLKM(6,5); CLK_ODD; break; /* CALL */
+      case 0x18: (*GetEA[ModRM])(); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(14); CLK_ODD; break; /* CALL FAR */
+      case 0x20: I.pc = GetRMWord(ModRM); CLKM(6,4); CLK_ODD; break; /* JMP */
+      case 0x28: (*GetEA[ModRM])(); I.pc = ReadWord(EA); I.sregs[PS] = GetnextRMWord; CLK(10); CLK_ODD; break; /* JMP FAR */
       case 0x30: tmp=GetRMWord(ModRM); PUSH(tmp); CLKM(2,1); break;
       default: /* Undefined, does nothing */
          if(ModRM < 0xc0)
@@ -1515,7 +1521,7 @@ dispatch:
          /* AKA CVTWL */
          OP( 0x99, i_cwd       ) { I.regs.w[DW] = (I.regs.b[AH] & 0x80) ? 0xffff : 0;	CLK(1);	} OP_EPILOGUE;
 
-         OP( 0x9a, i_call_far  ) { uint32 tmp, tmp2;	FETCHuint16(tmp); FETCHuint16(tmp2); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = (uint16)tmp; I.sregs[PS] = (uint16)tmp2; CLK(10); } OP_EPILOGUE;
+         OP( 0x9a, i_call_far  ) { uint32 tmp, tmp2;	FETCHuint16(tmp); FETCHuint16(tmp2); PUSH(I.sregs[PS]); PUSH(I.pc); I.pc = (uint16)tmp; I.sregs[PS] = (uint16)tmp2; CLK(10); CLK_ODD; } OP_EPILOGUE;
          OP( 0x9b, i_poll      ) { CLK(10); } OP_EPILOGUE; /* POLL pin is held low, so this never waits */
          OP( 0x9c, i_pushf     ) { i_real_pushf(); } OP_EPILOGUE;
          OP( 0x9d, i_popf      ) { i_real_popf();  } OP_EPILOGUE;
@@ -1563,8 +1569,8 @@ dispatch:
          OP( 0xc0, i_rotshft_bd8 ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, FETCH & 0x1f); PutbackRMByte(ModRM,(uint8)dst); CLKM(5,3); } OP_EPILOGUE;
          OP( 0xc1, i_rotshft_wd8 ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, FETCH & 0x1f); PutbackRMWord(ModRM,(uint16)dst); CLKM(5,3); } OP_EPILOGUE;
 
-         OP( 0xc2, i_ret_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); I.regs.w[SP]+=count; CLK(6);  } OP_EPILOGUE;
-         OP( 0xc3, i_ret      ) { POP(I.pc); CLK(6);  } OP_EPILOGUE;
+         OP( 0xc2, i_ret_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); I.regs.w[SP]+=count; CLK(6); CLK_ODD; } OP_EPILOGUE;
+         OP( 0xc3, i_ret      ) { POP(I.pc); CLK(6); CLK_ODD; } OP_EPILOGUE;
          OP( 0xc4, i_les_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS1] = GetnextRMWord; CLK((ModRM < 0xc0 ? 6 : 8) - EA_OVERLAP(ModRM)); } OP_EPILOGUE;
          OP( 0xc5, i_lds_dw   ) { GetModRM; (*GetEA[ModRM])(); RegWord(ModRM) = ReadWord(EA); I.sregs[DS0] = GetnextRMWord; CLK((ModRM < 0xc0 ? 6 : 8) - EA_OVERLAP(ModRM)); } OP_EPILOGUE;
          OP( 0xc6, i_mov_bd8  ) { GetModRM; PutImmRMByte(ModRM); CLK(1); } OP_EPILOGUE;
@@ -1605,12 +1611,12 @@ dispatch:
             CLK(3);
          } OP_EPILOGUE;
 
-         OP( 0xca, i_retf_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); POP(I.sregs[PS]); I.regs.w[SP]+=count; CLK(9);  } OP_EPILOGUE;
-         OP( 0xcb, i_retf      ) { POP(I.pc); POP(I.sregs[PS]); CLK(8);  } OP_EPILOGUE;
+         OP( 0xca, i_retf_d16  ) { uint32 count = FETCH; count += FETCH << 8; POP(I.pc); POP(I.sregs[PS]); I.regs.w[SP]+=count; CLK(9); CLK_ODD; } OP_EPILOGUE;
+         OP( 0xcb, i_retf      ) { POP(I.pc); POP(I.sregs[PS]); CLK(8); CLK_ODD; } OP_EPILOGUE;
          OP( 0xcc, i_int3      ) { nec_interrupt(3); CLK(9); } OP_EPILOGUE;
          OP( 0xcd, i_int       ) { nec_interrupt(FETCH); CLK(10); } OP_EPILOGUE;
          OP( 0xce, i_into      ) { if (FLAG_O) { nec_interrupt(4); CLK(13); } else CLK(6); } OP_EPILOGUE;
-         OP( 0xcf, i_iret      ) { POP(I.pc); POP(I.sregs[PS]); i_real_popf(); CLK(7);  } OP_EPILOGUE;
+         OP( 0xcf, i_iret      ) { POP(I.pc); POP(I.sregs[PS]); i_real_popf(); CLK(7); CLK_ODD; } OP_EPILOGUE;
 
          OP( 0xd0, i_rotshft_b ) { uint32 dst; GetModRM; dst = GetRMByte(ModRM); dst = Shift8(ModRM & 0x38, dst, 1); PutbackRMByte(ModRM,(uint8)dst); CLKM(3,1); } OP_EPILOGUE;
          OP( 0xd1, i_rotshft_w ) { uint32 dst; GetModRM; dst = GetRMWord(ModRM); dst = Shift16(ModRM & 0x38, dst, 1); PutbackRMWord(ModRM,(uint16)dst); CLKM(3,1); } OP_EPILOGUE;
@@ -1659,10 +1665,10 @@ dispatch:
       case 0xdf:
          { I.pc++; CLK(1); } OP_EPILOGUE;
 
-         OP( 0xe0, i_loopne ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (!ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
-         OP( 0xe1, i_loope  ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if ( ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(6);  } else CLK(3); } OP_EPILOGUE;
-         OP( 0xe2, i_loop   ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp);  CLK(5);  } else CLK(2); } OP_EPILOGUE;
-         OP( 0xe3, i_jcxz   ) { int8 disp = (int8)FETCH; if (I.regs.w[CW] == 0) { I.pc = (uint16)(I.pc+disp);  CLK(4);  } else CLK(1); } OP_EPILOGUE;
+         OP( 0xe0, i_loopne ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (!ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp); CLK(6); CLK_ODD;  } else CLK(3); } OP_EPILOGUE;
+         OP( 0xe1, i_loope  ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if ( ZF && I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp); CLK(6); CLK_ODD;  } else CLK(3); } OP_EPILOGUE;
+         OP( 0xe2, i_loop   ) { int8 disp = (int8)FETCH; I.regs.w[CW]--; if (I.regs.w[CW]) { I.pc = (uint16)(I.pc+disp); CLK(5); CLK_ODD;  } else CLK(2); } OP_EPILOGUE;
+         OP( 0xe3, i_jcxz   ) { int8 disp = (int8)FETCH; if (I.regs.w[CW] == 0) { I.pc = (uint16)(I.pc+disp); CLK(4); CLK_ODD;  } else CLK(1); } OP_EPILOGUE;
          /* Ports are read a cycle before the instruction ends, and written at
           * its end */
          OP( 0xe4, i_inal   ) { uint8 port = FETCH; CLK(6); I.regs.b[AL] = read_port(port); CLK(1); } OP_EPILOGUE;
@@ -1670,10 +1676,10 @@ dispatch:
          OP( 0xe6, i_outal  ) { uint8 port = FETCH; CLK(7); write_port(port, I.regs.b[AL]); } OP_EPILOGUE;
          OP( 0xe7, i_outax  ) { uint8 port = FETCH; CLK(7); write_port(port, I.regs.b[AL]); write_port(port+1, I.regs.b[AH]); } OP_EPILOGUE;
 
-         OP( 0xe8, i_call_d16 ) { uint32 tmp; FETCHuint16(tmp); PUSH(I.pc); I.pc = (uint16)(I.pc+(int16)tmp); CLK(5); } OP_EPILOGUE;
-         OP( 0xe9, i_jmp_d16  ) { uint32 tmp; FETCHuint16(tmp); I.pc = (uint16)(I.pc+(int16)tmp); CLK(4); } OP_EPILOGUE;
-         OP( 0xea, i_jmp_far  ) { uint32 tmp,tmp1; FETCHuint16(tmp); FETCHuint16(tmp1); I.sregs[PS] = (uint16)tmp1; I.pc = (uint16)tmp; CLK(7);  } OP_EPILOGUE;
-         OP( 0xeb, i_jmp_d8   ) { int tmp = (int)((int8)FETCH); CLK(4);I.pc = (uint16)(I.pc+tmp); } OP_EPILOGUE;
+         OP( 0xe8, i_call_d16 ) { uint32 tmp; FETCHuint16(tmp); PUSH(I.pc); I.pc = (uint16)(I.pc+(int16)tmp); CLK(5); CLK_ODD; } OP_EPILOGUE;
+         OP( 0xe9, i_jmp_d16  ) { uint32 tmp; FETCHuint16(tmp); I.pc = (uint16)(I.pc+(int16)tmp); CLK(4); CLK_ODD; } OP_EPILOGUE;
+         OP( 0xea, i_jmp_far  ) { uint32 tmp,tmp1; FETCHuint16(tmp); FETCHuint16(tmp1); I.sregs[PS] = (uint16)tmp1; I.pc = (uint16)tmp; CLK(7); CLK_ODD; } OP_EPILOGUE;
+         OP( 0xeb, i_jmp_d8   ) { int tmp = (int)((int8)FETCH); CLK(4);I.pc = (uint16)(I.pc+tmp); CLK_ODD; } OP_EPILOGUE;
 
          OP( 0xec, i_inaldx   ) { CLK(4); I.regs.b[AL] = read_port(I.regs.w[DW]); CLK(1); } OP_EPILOGUE;
          OP( 0xed, i_inaxdx   ) { uint32 port = I.regs.w[DW]; CLK(4); I.regs.b[AL] = read_port(port); I.regs.b[AH] = read_port(port+1); CLK(1); } OP_EPILOGUE;
