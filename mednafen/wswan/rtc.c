@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "wswan.h"
+#include "rtc.h"
 #include "interrupt.h"
 #include "wswan-memory.h"
 #include "v30mz.h"
@@ -51,11 +52,20 @@ static uint8 Alarm[2];    /* Hour and minute, or the bits of a frequency */
 static bool MinuteCarry;  /* A minute has begun since Status was written */
 static bool AlarmAsserted;
 
+/* Seconds since 1970, as of the host when the game was loaded and counted from
+ * there. 0 if it is not known. */
+static uint32 HostTime;
+
+/* What is kept of the chip while the console is off: year, month, day, weekday,
+ * hour, minute, second, Status, HostTime in 64 bits, and the alarm */
+static uint8 SaveData[RTC_SAVE_SIZE];
+
 /* Of Status */
 #define STATUS_FREQUENCY 0x02 /* With STATUS_MINUTE, the first half of each */
 #define STATUS_MINUTE    0x08
 #define STATUS_ALARM     0x20
 #define STATUS_24H       0x40
+#define STATUS_WRITABLE  (STATUS_24H | STATUS_ALARM | STATUS_MINUTE | STATUS_FREQUENCY)
 
 /* All fields are BCD. mon and mday are 1-based, as on the hardware. */
 typedef struct
@@ -96,52 +106,120 @@ static bool BCDInc(uint8 *V, uint8 thresh, uint8 reset_val)
    return false;
 }
 
-static void RTC_TickSecond(void)
+static void NextDay(void)
 {
-   if(BCDInc(&RTC.sec, 0x60, 0x00))
+   uint8 mday_thresh = 0x32;
+
+   if(RTC.mon == 0x02)
    {
-      MinuteCarry = true;
-      if(BCDInc(&RTC.min, 0x60, 0x00))
-      {
-         bool midnight;
+      mday_thresh = 0x29;
 
-         if(Status & STATUS_24H)
-            midnight = BCDInc(&RTC.hour, 0x24, 0x00);
-         else
-         {
-            /* Bit 7 is set in the afternoon */
-            uint8 pm   = RTC.hour & 0x80;
-            uint8 hour = RTC.hour & 0x7F;
-            bool noon  = BCDInc(&hour, 0x12, 0x00);
-
-            midnight = noon && pm;
-            RTC.hour = hour | (noon ? pm ^ 0x80 : pm);
-         }
-
-         if(midnight)
-         {
-            uint8 mday_thresh = 0x32;
-
-            if(RTC.mon == 0x02)
-            {
-               mday_thresh = 0x29;
-
-               if(((RTC.year & 0x0F) % 4) == ((RTC.year & 0x10) ? 0x02 : 0x00))
-                  mday_thresh = 0x30;
-            }
-            else if(RTC.mon == 0x04 || RTC.mon == 0x06 || RTC.mon == 0x09 || RTC.mon == 0x11)
-               mday_thresh = 0x31;
-
-            BCDInc(&RTC.wday, 0x07, 0x00);
-
-            if(BCDInc(&RTC.mday, mday_thresh, 0x01))
-            {
-               if(BCDInc(&RTC.mon, 0x13, 0x01))
-                  BCDInc(&RTC.year, 0xA0, 0x00);
-            }
-         }
-      }
+      if(((RTC.year & 0x0F) % 4) == ((RTC.year & 0x10) ? 0x02 : 0x00))
+         mday_thresh = 0x30;
    }
+   else if(RTC.mon == 0x04 || RTC.mon == 0x06 || RTC.mon == 0x09 || RTC.mon == 0x11)
+      mday_thresh = 0x31;
+
+   BCDInc(&RTC.wday, 0x07, 0x00);
+
+   if(BCDInc(&RTC.mday, mday_thresh, 0x01))
+   {
+      if(BCDInc(&RTC.mon, 0x13, 0x01))
+         BCDInc(&RTC.year, 0xA0, 0x00);
+   }
+}
+
+static void NextSecond(void)
+{
+   bool midnight;
+
+   if(!BCDInc(&RTC.sec, 0x60, 0x00))
+      return;
+
+   MinuteCarry = true;
+   if(!BCDInc(&RTC.min, 0x60, 0x00))
+      return;
+
+   if(Status & STATUS_24H)
+      midnight = BCDInc(&RTC.hour, 0x24, 0x00);
+   else
+   {
+      /* Bit 7 is set in the afternoon */
+      uint8 pm   = RTC.hour & 0x80;
+      uint8 hour = RTC.hour & 0x7F;
+      bool noon  = BCDInc(&hour, 0x12, 0x00);
+
+      midnight = noon && pm;
+      RTC.hour = hour | (noon ? pm ^ 0x80 : pm);
+   }
+
+   if(midnight)
+      NextDay();
+}
+
+/* To be called when anything in it has changed */
+static void UpdateSave(void)
+{
+   unsigned i;
+
+   SaveData[0] = RTC.year;
+   SaveData[1] = RTC.mon;
+   SaveData[2] = RTC.mday;
+   SaveData[3] = RTC.wday;
+   SaveData[4] = RTC.hour;
+   SaveData[5] = RTC.min;
+   SaveData[6] = RTC.sec;
+   SaveData[7] = Status;
+   for(i = 0; i < 8; i++)
+      SaveData[8 + i] = (i < 4) ? (HostTime >> (i * 8)) & 0xFF : 0;
+   SaveData[16] = Alarm[0];
+   SaveData[17] = Alarm[1];
+}
+
+uint8 *WSwan_RTCSaveData(void)
+{
+   return SaveData;
+}
+
+static bool ValidBCD(uint8 V, uint8 min, uint8 max)
+{
+   return (V & 0x0F) < 0x0A && V >= min && V <= max;
+}
+
+/* Goes on from what the frontend put into the save data, by the time that has
+ * passed since */
+void WSwan_RTCLoadSave(void)
+{
+   uint32 saved = SaveData[8] | (SaveData[9] << 8)
+      | ((uint32)SaveData[10] << 16) | ((uint32)SaveData[11] << 24);
+   uint32 left  = (HostTime > saved) ? HostTime - saved : 0;
+   bool format  = (SaveData[7] & STATUS_24H) != 0;
+
+   if(saved && !(SaveData[12] | SaveData[13] | SaveData[14] | SaveData[15])
+         && ValidBCD(SaveData[0], 0x00, 0x99) && ValidBCD(SaveData[1], 0x01, 0x12)
+         && ValidBCD(SaveData[2], 0x01, 0x31) && ValidBCD(SaveData[3], 0x00, 0x06)
+         && ValidBCD(SaveData[4] & (format ? 0xFF : 0x7F), 0x00, format ? 0x23 : 0x11)
+         && ValidBCD(SaveData[5], 0x00, 0x59) && ValidBCD(SaveData[6], 0x00, 0x59))
+   {
+      RTC.year = SaveData[0];
+      RTC.mon  = SaveData[1];
+      RTC.mday = SaveData[2];
+      RTC.wday = SaveData[3];
+      RTC.hour = SaveData[4];
+      RTC.min  = SaveData[5];
+      RTC.sec  = SaveData[6];
+      Status   = SaveData[7] & STATUS_WRITABLE;
+      Alarm[0] = SaveData[16];
+      Alarm[1] = SaveData[17];
+
+      for(; left >= 86400; left -= 86400)
+         NextDay();
+      while(left--)
+         NextSecond();
+      MinuteCarry = false;
+   }
+
+   UpdateSave();
 }
 
 static void ResetRegisters(void)
@@ -151,6 +229,7 @@ static void ResetRegisters(void)
    RTC.mon  = 0x01;
    Status   = 0;
    Alarm[0] = Alarm[1] = 0;
+   UpdateSave();
 }
 
 /* Returns the register that the command is about to transfer and moves on to
@@ -209,13 +288,15 @@ static void Store(void)
 
    if(reg == &Status)
    {
-      Status      = Data & (STATUS_24H | STATUS_ALARM | STATUS_MINUTE | STATUS_FREQUENCY);
+      Status      = Data & STATUS_WRITABLE;
       MinuteCarry = false;
    }
    else if(reg == &RTC.sec)
       RTC.sec = Data & 0x7F;
    else if(reg)
       *reg = Data;
+
+   UpdateSave();
 }
 
 void WSwan_RTCWrite(uint32 A, uint8 V)
@@ -308,7 +389,10 @@ void WSwan_RTCClock(uint32 cycles)
    while(ClockCycleCounter >= 3072000)
    {
       ClockCycleCounter -= 3072000;
-      RTC_TickSecond();
+      NextSecond();
+      if(HostTime)
+         HostTime++;
+      UpdateSave();
    }
 
    if(AlarmLine() != AlarmAsserted)
@@ -351,6 +435,9 @@ void WSwan_RTCInit(void)
    MinuteCarry = false;
 
    ClockCycleCounter = 0;
+
+   HostTime = (long_time > 0) ? (uint32)long_time : 0;
+   UpdateSave();
 }
 
 /* The chip has a battery and runs on */
@@ -390,6 +477,7 @@ int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
       SFARRAYN(Alarm, sizeof(Alarm), "Alarm"),
       SFVARN_BOOL(MinuteCarry, "MinuteCarry"),
       SFVARN_BOOL(AlarmAsserted, "AlarmAsserted"),
+      SFVARN(HostTime, "HostTime"),
       { 0, 0, 0, 0 }
    };
 
@@ -403,6 +491,7 @@ int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
       Alarm[0]      = Alarm[1] = 0;
       MinuteCarry   = false;
       AlarmAsserted = false;
+      HostTime      = 0;
    }
 
    if(!MDFNSS_StateAction(sm, load, data_only, StateRegs, "RTC", false))
@@ -412,6 +501,7 @@ int WSwan_RTCStateAction(StateMem *sm, int load, int data_only)
    {
       Command    &= 0x0F;
       TransferEnd = v30mz_clock + left;
+      UpdateSave();
    }
 
    return 1;

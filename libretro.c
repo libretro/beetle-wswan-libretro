@@ -362,6 +362,11 @@ static uint32 SRAMSize;
  * cartridge that sram_seed_apply() is for */
 static bool sram_seed_pending = false;
 
+/* The cartridge has a Bandai 2003 mapper, which comes with a clock */
+static bool has_rtc = false;
+/* Set from loading a game until the clock's save is in */
+static bool rtc_load_pending = false;
+
 /* ROM image made by the loader; NULL while the frontend's is borrowed */
 static uint8 *rom_buf = NULL;
 
@@ -432,6 +437,18 @@ static void sram_seed_apply(void)
    wsSRAM[0x3D] = 0x09;
    wsSRAM[0x3E] = 0xC0; /* 0AC0 */
    wsSRAM[0x3F] = 0x0A;
+}
+
+/* To be called before the saves are first used: frontends put them in place
+ * after loading the game */
+static void saves_apply(void)
+{
+   if (sram_seed_pending)
+      sram_seed_apply();
+
+   if (rtc_load_pending)
+      WSwan_RTCLoadSave();
+   rtc_load_pending = false;
 }
 
 static uint8 *chee = NULL;
@@ -712,6 +729,9 @@ static bool Load(const uint8_t *data, size_t size, bool persistent)
 
       wswan_is_ww = !blisted;
    }
+
+   has_rtc          = header[7] == 0x01 || wswan_is_ww;
+   rtc_load_pending = has_rtc;
 
    SRAMSize = 0;
    eeprom_size = 0;
@@ -1435,8 +1455,7 @@ void retro_run(void)
    int skip_frame = 0;
    int update_sample_rate;
 
-   if (sram_seed_pending)
-      sram_seed_apply();
+   saves_apply();
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
       check_variables(false);
@@ -1682,8 +1701,7 @@ bool retro_serialize(void *data, size_t size)
    StateMem st;
 
    /* A state from before the first frame has to lead to the same one */
-   if (sram_seed_pending)
-      sram_seed_apply();
+   saves_apply();
 
    st.data     = (uint8_t*)data;
    st.loc      = 0;
@@ -1705,6 +1723,7 @@ bool retro_unserialize(const void *data, size_t size)
    StateMem st;
 
    sram_seed_pending = false;
+   rtc_load_pending  = false;
 
    st.data     = (uint8_t*)data;
    st.loc      = 0;
@@ -1725,6 +1744,10 @@ void *retro_get_memory_data(unsigned type)
             return (uint8_t*)wsEEPROM;
          else if (SRAMSize)
             return wsSRAM;
+         break;
+      case RETRO_MEMORY_RTC:
+         if (has_rtc)
+            return WSwan_RTCSaveData();
          break;
       case RETRO_MEMORY_SYSTEM_RAM:
          return (uint8_t*)wsRAM;
@@ -1750,6 +1773,10 @@ size_t retro_get_memory_size(unsigned type)
             return eeprom_size;
          else if (SRAMSize)
             return SRAMSize;
+         break;
+      case RETRO_MEMORY_RTC:
+         if (has_rtc)
+            return RTC_SAVE_SIZE;
          break;
       case RETRO_MEMORY_SYSTEM_RAM:
          return sizeof(wsRAM);

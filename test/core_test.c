@@ -1378,6 +1378,42 @@ static void test_ports(void)
    stop();
 }
 
+static void test_clock_save(void)
+{
+   static const unsigned char before[8] = { 0x24, 0x02, 0x28, 0x03, 0x23, 0x59, 0x58, 0x40 };
+   static const unsigned char after[7]  = { 0x24, 0x02, 0x29, 0x04, 0x00, 0x00, 0x03 };
+   unsigned char now[18], *save;
+   unsigned long stamp;
+   int i;
+
+   emit(begin_program(), "\xEB\xFE", 2);
+   start();
+   check(retro_get_memory_size(RETRO_MEMORY_RTC) == 0, "cartridges without a clock do not save one");
+   stop();
+
+   rom[ROM_SIZE - 3] = 0x01;
+   start();
+   save  = (unsigned char*)retro_get_memory_data(RETRO_MEMORY_RTC);
+   check(retro_get_memory_size(RETRO_MEMORY_RTC) == 18, "the clock can be saved");
+   memcpy(now, save, 18);
+   stamp = save[8] | (save[9] << 8) | ((unsigned long)save[10] << 16) | ((unsigned long)save[11] << 24);
+   stamp -= 5;
+   memcpy(save, before, 8);
+   for (i = 0; i < 4; i++)
+      save[8 + i] = (unsigned char)(stamp >> (i * 8));
+   run(1);
+   check(!memcmp(save, after, 7) && !memcmp(save + 8, now + 8, 8), "the clock goes on while the console is off");
+   stop();
+
+   start();
+   save = (unsigned char*)retro_get_memory_data(RETRO_MEMORY_RTC);
+   memcpy(now, save, 18);
+   memset(save, 0xFF, 18);
+   run(1);
+   check(!memcmp(save, now, 18), "a clock save that makes no sense is ignored");
+   stop();
+}
+
 int main(void)
 {
    make_rom(0);
@@ -1400,6 +1436,7 @@ int main(void)
    test_linked_video();
    test_link();
    test_sram_seed();
+   test_clock_save();
    printf("%d failure(s)\n", failures);
    return failures != 0;
 }
